@@ -3,6 +3,8 @@ import 'dart:math';
 import 'dart:typed_data';
 import 'package:cctv380_pro/protocol/byte_utils.dart';
 import 'package:cctv380_pro/protocol/v380_audio_codec.dart';
+import 'package:cctv380_pro/protocol/v380_client.dart';
+import 'package:cctv380_pro/protocol/v380_cloud_dispatch.dart';
 import 'package:cctv380_pro/protocol/v380_crypto.dart';
 import 'package:cctv380_pro/protocol/v380_talk_client.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -155,6 +157,133 @@ void main() {
       final ka = V380TalkClient.buildKeepAlivePacket();
       expect(ka.length, 16);
       expect(readUint32LE(ka, 0), 188);
+
+      final relayReq = V380TalkClient.buildRelayTalkRequestPacket(
+        deviceId: 12345678,
+        port: 8800,
+        authTicket: 53018,
+        sessionId: 1073090797,
+        hdQuality: true,
+      );
+      expect(relayReq.length, 256);
+      expect(readUint32LE(relayReq, 0), 377);
+      expect(readUint32LE(relayReq, 4), 1002);
+      expect(
+        ascii.decode(relayReq.sublist(8, 26)),
+        '12345678.nvdvr.net',
+      );
+      expect(readUint32LE(relayReq, 58), 8800);
+      expect(readUint32LE(relayReq, 62), 12345678);
+      expect(readUint32LE(relayReq, 66), 53018);
+      expect(readUint32LE(relayReq, 70), 1073090797);
+      expect(readUint32LE(relayReq, 74), 1);
+
+      final relayFrame = V380TalkClient.buildAudioFramePacket(
+        payload,
+        frameId: 7,
+        useCloudRelay: true,
+      );
+      expect(relayFrame.length, 272);
+      expect(readUint32LE(relayFrame, 0), 1013);
+      expect(relayFrame[6], 0x16);
+      expect(relayFrame[15], 7);
+    });
+
+    test('V380CloudDispatch computeSign and parseRelayIps behave accurately', () {
+      final sign = V380CloudDispatch.computeSign(
+        deviceId: 12345678,
+        platform: 10001,
+        timestamp: 1700000000,
+      );
+      expect(sign.length, 40);
+      expect(RegExp(r'^[0-9a-f]{40}$').hasMatch(sign), isTrue);
+      expect(
+        V380CloudDispatch.computeSign(
+          deviceId: 12345678,
+          platform: 10001,
+          timestamp: 1700000000,
+        ),
+        sign,
+      );
+
+      final ips = V380CloudDispatch.parseRelayIps(
+        '{"code":2000,"data":[{"ip":"1.2.3.4"},{"ip":"5.6.7.8"},{"ip":"1.2.3.4"},{"ip":""}]}',
+      );
+      expect(ips, equals(['1.2.3.4', '5.6.7.8']));
+      expect(
+        V380CloudDispatch.parseRelayIps('{"code":4001,"data":[{"ip":"1.2.3.4"}]}'),
+        isEmpty,
+      );
+    });
+
+    test('V380Client auth and stream login builders distinguish LAN vs Cloud Relay', () {
+      final pw = Uint8List.fromList(List.generate(64, (i) => i & 0xFF));
+
+      final lanAuth = V380Client.buildAuthPacket(
+        deviceId: 12345678,
+        port: 8800,
+        username: 'admin',
+        encryptedPassword: pw,
+        useCloudRelay: false,
+      );
+      expect(lanAuth.length, 520);
+      expect(readUint32LE(lanAuth, 0), 1167);
+      expect(readUint32LE(lanAuth, 4), 120);
+      expect(readUint32LE(lanAuth, 13), 12345678);
+      expect(ascii.decode(lanAuth.sublist(49, 54)), 'admin');
+      expect(lanAuth.sublist(81, 145), equals(pw));
+
+      final relayAuth = V380Client.buildAuthPacket(
+        deviceId: 12345678,
+        port: 8800,
+        username: 'admin',
+        encryptedPassword: pw,
+        useCloudRelay: true,
+      );
+      expect(relayAuth.length, 520);
+      expect(readUint32LE(relayAuth, 0), 1167);
+      expect(readUint32LE(relayAuth, 4), 1022);
+      expect(readUint32LE(relayAuth, 13), 12345678);
+      expect(ascii.decode(relayAuth.sublist(17, 35)), '12345678.nvdvr.net');
+      expect(readUint32LE(relayAuth, 67), 8800);
+      expect(ascii.decode(relayAuth.sublist(71, 76)), 'admin');
+      expect(relayAuth.sublist(103, 167), equals(pw));
+
+      final lanStream = V380Client.buildStreamLoginPacket(
+        deviceId: 12345678,
+        port: 8800,
+        authTicket: 53018,
+        sessionId: 999,
+        streamQuality: 1,
+        useCloudRelay: false,
+      );
+      expect(lanStream.length, 256);
+      expect(readUint32LE(lanStream, 0), 301);
+      expect(readUint32LE(lanStream, 4), 12345678);
+      expect(readUint16LE(lanStream, 12), 20);
+      expect(readUint32LE(lanStream, 14), 53018);
+      expect(readUint32LE(lanStream, 22), 4097);
+      expect(readUint32LE(lanStream, 26), 1);
+
+      final relayStream = V380Client.buildStreamLoginPacket(
+        deviceId: 12345678,
+        port: 8800,
+        authTicket: 53018,
+        sessionId: 1073090797,
+        streamQuality: 1,
+        useCloudRelay: true,
+      );
+      expect(relayStream.length, 256);
+      expect(readUint32LE(relayStream, 0), 301);
+      expect(readUint32LE(relayStream, 4), 1022);
+      expect(ascii.decode(relayStream.sublist(8, 26)), '12345678.nvdvr.net');
+      expect(readUint32LE(relayStream, 58), 8800);
+      expect(readUint32LE(relayStream, 62), 12345678);
+      expect(readUint32LE(relayStream, 66), 53018);
+      expect(readUint32LE(relayStream, 70), 1073090797);
+      expect(readUint32LE(relayStream, 74), 1);
+      expect(relayStream[78], 20);
+      expect(readUint32LE(relayStream, 79), 1);
     });
   });
 }

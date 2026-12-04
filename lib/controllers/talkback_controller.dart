@@ -21,7 +21,10 @@ class TalkbackController extends ChangeNotifier {
   Future<String?> start(
     CameraConfig config, {
     int authTicket = 0,
+    int sessionId = 0,
     int deviceVersion = 0,
+    bool useCloudRelay = false,
+    String relayIp = '',
   }) async {
     if (_disposed) return 'Controller sudah ditutup.';
     if (config.useCustomRtsp) {
@@ -45,14 +48,20 @@ class TalkbackController extends ChangeNotifier {
     _state = TalkbackState.connecting;
     notifyListeners();
 
+    final targetIp = (useCloudRelay && relayIp.trim().isNotEmpty)
+        ? relayIp.trim()
+        : config.ip;
     final client = V380TalkClient(
-      ip: config.ip,
+      ip: targetIp,
       port: config.port,
       deviceId: config.deviceId,
       username: config.username,
       password: config.password,
       authTicket: authTicket,
+      sessionId: sessionId,
       deviceVersion: deviceVersion,
+      useCloudRelay: useCloudRelay,
+      hdQuality: config.hdQuality,
       onDisconnected: _handleUnexpectedDisconnect,
     );
     _client = client;

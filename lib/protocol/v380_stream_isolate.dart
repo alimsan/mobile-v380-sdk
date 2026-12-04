@@ -5,6 +5,7 @@ import '../models/frame_data.dart';
 import '../models/stream_status.dart';
 import 'local_rtsp_server.dart';
 import 'v380_client.dart';
+import 'v380_cloud_dispatch.dart';
 import 'v380_commands.dart';
 
 class V380StreamIsolate {
@@ -28,6 +29,7 @@ class V380StreamIsolate {
       } else if (msg is Map<String, dynamic>) {
         final phaseIndex = msg['phase'] as int? ?? 0;
         final codecIndex = msg['codec'] as int? ?? 0;
+        final routeIndex = msg['activeRoute'] as int? ?? 0;
         final status = StreamStatus(
           phase: StreamPhase.values[phaseIndex],
           message: msg['message'] as String? ?? '',
@@ -38,7 +40,10 @@ class V380StreamIsolate {
           fps: msg['fps'] as int? ?? 0,
           deviceVersion: msg['deviceVersion'] as int? ?? 0,
           authTicket: msg['authTicket'] as int? ?? 0,
+          sessionId: msg['sessionId'] as int? ?? 0,
           keyframeSeq: msg['keyframeSeq'] as int? ?? 0,
+          activeRoute: ActiveRoute.values[routeIndex],
+          activeRelayIp: msg['activeRelayIp'] as String? ?? '',
         );
         if (!_statusController.isClosed) {
           _statusController.add(status);
@@ -56,6 +61,7 @@ class V380StreamIsolate {
         'username': config.username,
         'password': config.password,
         'hdQuality': config.hdQuality,
+        'connectionMode': config.connectionMode.index,
       },
       debugName: 'v380_${config.deviceId}',
     );
@@ -102,12 +108,16 @@ class V380StreamIsolate {
 
 Future<void> _isolateEntry(Map<String, dynamic> args) async {
   final replyPort = args['replyPort'] as SendPort;
-  final ip = args['ip'] as String;
+  final ip = (args['ip'] as String).trim();
   final port = args['port'] as int;
   final deviceId = args['deviceId'] as int;
   final username = args['username'] as String;
   final password = args['password'] as String;
   bool hdQuality = args['hdQuality'] as bool;
+  final modeIdx = args['connectionMode'] as int? ?? 0;
+  final mode = (modeIdx >= 0 && modeIdx < ConnectionMode.values.length)
+      ? ConnectionMode.values[modeIdx]
+      : ConnectionMode.auto;
 
   final cmdPort = ReceivePort();
   replyPort.send(cmdPort.sendPort);
@@ -117,6 +127,7 @@ Future<void> _isolateEntry(Map<String, dynamic> args) async {
 
   bool stopped = false;
   V380Client? activeClient;
+  String lastWorkingRelayIp = '';
 
   void emitStatus({
     required StreamPhase phase,
@@ -128,7 +139,10 @@ Future<void> _isolateEntry(Map<String, dynamic> args) async {
     int fps = 0,
     int deviceVersion = 0,
     int authTicket = 0,
+    int sessionId = 0,
     int keyframeSeq = 0,
+    ActiveRoute activeRoute = ActiveRoute.none,
+    String activeRelayIp = '',
   }) {
     replyPort.send(<String, dynamic>{
       'phase': phase.index,
@@ -140,7 +154,10 @@ Future<void> _isolateEntry(Map<String, dynamic> args) async {
       'fps': fps,
       'deviceVersion': deviceVersion,
       'authTicket': authTicket,
+      'sessionId': sessionId,
       'keyframeSeq': keyframeSeq,
+      'activeRoute': activeRoute.index,
+      'activeRelayIp': activeRelayIp,
     });
   }
 
@@ -166,55 +183,165 @@ Future<void> _isolateEntry(Map<String, dynamic> args) async {
   });
 
   while (!stopped) {
-    final client = V380Client(
-      ip: ip,
-      port: port,
-      deviceId: deviceId,
-      username: username,
-      password: password,
-      streamQuality: hdQuality ? 1 : 0,
-    );
-    activeClient = client;
+    V380Client? client;
+    AuthResult? auth;
+    ActiveRoute activeRoute = ActiveRoute.none;
+    String activeRelayIp = '';
 
-    emitStatus(
-      phase: StreamPhase.authenticating,
-      message: 'Autentikasi ke $ip:$port...',
-    );
+    // 1. Try Direct LAN if allowed and IP is set.
+    if (mode != ConnectionMode.cloudRelay && ip.isNotEmpty) {
+      final lanClient = V380Client(
+        ip: ip,
+        port: port,
+        deviceId: deviceId,
+        username: username,
+        password: password,
+        streamQuality: hdQuality ? 1 : 0,
+        useCloudRelay: false,
+      );
+      activeClient = lanClient;
+      emitStatus(
+        phase: StreamPhase.authenticating,
+        message: 'Autentikasi LAN ke $ip:$port...',
+      );
 
-    final auth = await client.getAuthTicket();
+      final lanAuth = await lanClient.getAuthTicket(
+        connectTimeout: mode == ConnectionMode.auto
+            ? const Duration(milliseconds: 2200)
+            : const Duration(seconds: 5),
+      );
+      if (stopped) break;
+
+      if (lanAuth.success) {
+        client = lanClient;
+        auth = lanAuth;
+        activeRoute = ActiveRoute.lan;
+      } else if (lanAuth.isFatalAuthError) {
+        emitStatus(phase: StreamPhase.authError, message: lanAuth.message);
+        break;
+      } else {
+        auth = lanAuth;
+      }
+    }
+
+    // 2. Fallback to Cloud Relay when allowed.
+    if (client == null && mode != ConnectionMode.lanOnly && !stopped) {
+      emitStatus(
+        phase: StreamPhase.authenticating,
+        message: 'Mencari server Cloud Relay...',
+      );
+
+      final fetched = await V380CloudDispatch.fetchRelayIps(deviceId);
+      if (stopped) break;
+
+      final candidates = <String>[
+        if (lastWorkingRelayIp.isNotEmpty) lastWorkingRelayIp,
+        ...fetched.where((e) => e != lastWorkingRelayIp),
+      ];
+
+      if (candidates.isEmpty && auth == null) {
+        auth = const AuthResult(
+          success: false,
+          message: 'Gagal menghubungi server Cloud Relay V380.',
+        );
+      }
+
+      for (final relayIp in candidates) {
+        if (stopped) break;
+        emitStatus(
+          phase: StreamPhase.authenticating,
+          message: 'Menyambung lewat Cloud Relay ($relayIp)...',
+        );
+
+        final relayClient = V380Client(
+          ip: relayIp,
+          port: port,
+          deviceId: deviceId,
+          username: username,
+          password: password,
+          streamQuality: hdQuality ? 1 : 0,
+          useCloudRelay: true,
+        );
+        activeClient = relayClient;
+        final relayAuth = await relayClient.getAuthTicket(
+          connectTimeout: const Duration(seconds: 5),
+        );
+        if (stopped) break;
+
+        if (relayAuth.success) {
+          client = relayClient;
+          auth = relayAuth;
+          activeRoute = ActiveRoute.cloudRelay;
+          activeRelayIp = relayIp;
+          lastWorkingRelayIp = relayIp;
+          break;
+        }
+        if (relayAuth.isFatalAuthError) {
+          auth = relayAuth;
+          break;
+        }
+        auth = relayAuth;
+      }
+    }
+
     if (stopped) break;
 
-    if (!auth.success) {
-      if (auth.isFatalAuthError) {
-        emitStatus(
-          phase: StreamPhase.authError,
-          message: auth.message,
-        );
+    if (client == null || auth == null || !auth.success) {
+      if (auth != null && auth.isFatalAuthError) {
+        emitStatus(phase: StreamPhase.authError, message: auth.message);
         break;
       }
       emitStatus(
         phase: StreamPhase.reconnecting,
-        message: auth.message,
+        message: auth?.message.isNotEmpty == true
+            ? auth!.message
+            : 'Tidak dapat terhubung via LAN maupun Cloud Relay.',
       );
       await Future<void>.delayed(const Duration(seconds: 3));
       continue;
     }
 
-    emitStatus(
+    final validAuth = auth;
+    void emitSession({
+      required StreamPhase phase,
+      String message = '',
+      String? rtspUrl,
+      VideoCodec codec = VideoCodec.unknown,
+      int width = 0,
+      int height = 0,
+      int fps = 0,
+      int keyframeSeq = 0,
+    }) {
+      emitStatus(
+        phase: phase,
+        message: message,
+        rtspUrl: rtspUrl,
+        codec: codec,
+        width: width,
+        height: height,
+        fps: fps,
+        deviceVersion: validAuth.deviceVersion,
+        authTicket: validAuth.authTicket,
+        sessionId: validAuth.sessionId,
+        keyframeSeq: keyframeSeq,
+        activeRoute: activeRoute,
+        activeRelayIp: activeRelayIp,
+      );
+    }
+
+    emitSession(
       phase: StreamPhase.connecting,
-      message: 'Membuka sesi stream...',
-      deviceVersion: auth.deviceVersion,
-      authTicket: auth.authTicket,
+      message: activeRoute == ActiveRoute.cloudRelay
+          ? 'Membuka stream via Cloud Relay...'
+          : 'Membuka sesi stream...',
     );
 
     final login = await client.streamLogin();
     if (stopped) break;
     if (!login.success) {
-      emitStatus(
+      emitSession(
         phase: StreamPhase.reconnecting,
         message: login.message,
-        deviceVersion: auth.deviceVersion,
-        authTicket: auth.authTicket,
       );
       await client.closeStreamSocket();
       await Future<void>.delayed(const Duration(seconds: 2));
@@ -226,7 +353,7 @@ Future<void> _isolateEntry(Map<String, dynamic> args) async {
     final started = await client.startStream();
     if (stopped) break;
     if (!started) {
-      emitStatus(
+      emitSession(
         phase: StreamPhase.reconnecting,
         message: 'Gagal memulai stream video.',
       );
@@ -235,13 +362,11 @@ Future<void> _isolateEntry(Map<String, dynamic> args) async {
       continue;
     }
 
-    emitStatus(
+    emitSession(
       phase: StreamPhase.buffering,
       message: 'Menunggu keyframe pertama...',
       width: login.width,
       height: login.height,
-      deviceVersion: auth.deviceVersion,
-      authTicket: auth.authTicket,
     );
 
     bool notifiedStreaming = false;
@@ -263,7 +388,7 @@ Future<void> _isolateEntry(Map<String, dynamic> args) async {
           lastFpsUpdate = now;
           if (notifiedStreaming) {
             lastEmittedKeyframeSeq = rtspServer.keyframeSeq;
-            emitStatus(
+            emitSession(
               phase: StreamPhase.streaming,
               message: 'Live',
               rtspUrl: rtspServer.rtspUrl,
@@ -271,8 +396,6 @@ Future<void> _isolateEntry(Map<String, dynamic> args) async {
               width: login.width,
               height: login.height,
               fps: currentFps,
-              deviceVersion: auth.deviceVersion,
-              authTicket: auth.authTicket,
               keyframeSeq: lastEmittedKeyframeSeq,
             );
             emittedThisFrame = true;
@@ -282,7 +405,7 @@ Future<void> _isolateEntry(Map<String, dynamic> args) async {
         if (!notifiedStreaming && rtspServer.isReady) {
           notifiedStreaming = true;
           lastEmittedKeyframeSeq = rtspServer.keyframeSeq;
-          emitStatus(
+          emitSession(
             phase: StreamPhase.streaming,
             message: 'Live',
             rtspUrl: rtspServer.rtspUrl,
@@ -290,15 +413,13 @@ Future<void> _isolateEntry(Map<String, dynamic> args) async {
             width: login.width,
             height: login.height,
             fps: frame.frameRate > 0 ? frame.frameRate : currentFps,
-            deviceVersion: auth.deviceVersion,
-            authTicket: auth.authTicket,
             keyframeSeq: lastEmittedKeyframeSeq,
           );
         } else if (notifiedStreaming &&
             !emittedThisFrame &&
             rtspServer.keyframeSeq > lastEmittedKeyframeSeq) {
           lastEmittedKeyframeSeq = rtspServer.keyframeSeq;
-          emitStatus(
+          emitSession(
             phase: StreamPhase.streaming,
             message: 'Live',
             rtspUrl: rtspServer.rtspUrl,
@@ -306,8 +427,6 @@ Future<void> _isolateEntry(Map<String, dynamic> args) async {
             width: login.width,
             height: login.height,
             fps: currentFps,
-            deviceVersion: auth.deviceVersion,
-            authTicket: auth.authTicket,
             keyframeSeq: lastEmittedKeyframeSeq,
           );
         }

@@ -145,10 +145,14 @@ class _LiveViewScreenState extends State<LiveViewScreen>
     }
 
     await _controller.setTemporaryMute(true);
+    final st = _controller.status;
     final err = await _talkback.start(
       _controller.config,
-      authTicket: _controller.status.authTicket,
-      deviceVersion: _controller.status.deviceVersion,
+      authTicket: st.authTicket,
+      sessionId: st.sessionId,
+      deviceVersion: st.deviceVersion,
+      useCloudRelay: st.activeRoute == ActiveRoute.cloudRelay,
+      relayIp: st.activeRelayIp,
     );
     if (err != null) {
       await _controller.setTemporaryMute(false);
@@ -253,7 +257,9 @@ class _LiveViewScreenState extends State<LiveViewScreen>
                         ),
                         Text(
                           [
-                            cfg.ip,
+                            status.activeRoute == ActiveRoute.cloudRelay
+                                ? 'Cloud'
+                                : cfg.ip,
                             if (resText.isNotEmpty) resText,
                             codecName,
                             if (status.fps > 0) '${status.fps} fps',
@@ -382,11 +388,14 @@ class _LiveViewScreenState extends State<LiveViewScreen>
                                 color: Colors.black.withValues(alpha: 0.65),
                                 borderRadius: BorderRadius.circular(20),
                                 border: Border.all(
-                                  color: const Color(0xFF3FB950)
-                                      .withValues(alpha: 0.7),
+                                  color: (status.activeRoute ==
+                                              ActiveRoute.cloudRelay
+                                          ? const Color(0xFF58A6FF)
+                                          : const Color(0xFF3FB950))
+                                      .withValues(alpha: 0.75),
                                 ),
                               ),
-                              child: const Row(
+                              child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
                                   SizedBox(
@@ -394,15 +403,20 @@ class _LiveViewScreenState extends State<LiveViewScreen>
                                     height: 7,
                                     child: DecoratedBox(
                                       decoration: BoxDecoration(
-                                        color: Color(0xFF3FB950),
+                                        color: status.activeRoute ==
+                                                ActiveRoute.cloudRelay
+                                            ? const Color(0xFF58A6FF)
+                                            : const Color(0xFF3FB950),
                                         shape: BoxShape.circle,
                                       ),
                                     ),
                                   ),
-                                  SizedBox(width: 6),
+                                  const SizedBox(width: 6),
                                   Text(
-                                    'LIVE',
-                                    style: TextStyle(
+                                    status.activeRoute == ActiveRoute.cloudRelay
+                                        ? 'LIVE • CLOUD'
+                                        : 'LIVE • LAN',
+                                    style: const TextStyle(
                                       color: Colors.white,
                                       fontSize: 10,
                                       fontWeight: FontWeight.w700,

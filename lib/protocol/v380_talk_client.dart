@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'byte_utils.dart';
@@ -20,6 +21,7 @@ class V380TalkClient {
   static const int cmdTalkLogin = 377;
   static const int cmdTalkReply = 477;
   static const int cmdAudioFrame = 180;
+  static const int cmdRelayAudioFrame = 1013;
   static const int cmdKeepAlive = 188;
   static const int _pcmBytesPerBlock = V380ImaAdpcmEncoder.samplesPerBlock * 2;
 
@@ -28,9 +30,12 @@ class V380TalkClient {
   final int deviceId;
   final String username;
   final String password;
+  final bool useCloudRelay;
+  final bool hdQuality;
   final void Function()? onDisconnected;
 
   int authTicket;
+  int sessionId;
   int deviceVersion;
 
   Socket? _socket;
@@ -51,7 +56,10 @@ class V380TalkClient {
     required this.username,
     required this.password,
     this.authTicket = 0,
+    this.sessionId = 0,
     this.deviceVersion = 0,
+    this.useCloudRelay = false,
+    this.hdQuality = true,
     this.onDisconnected,
   });
 
@@ -69,12 +77,38 @@ class V380TalkClient {
     return buf;
   }
 
+  static Uint8List buildRelayTalkRequestPacket({
+    required int deviceId,
+    required int port,
+    required int authTicket,
+    required int sessionId,
+    required bool hdQuality,
+  }) {
+    final buf = Uint8List(256);
+    writeUint32LE(buf, 0, cmdTalkLogin);
+    writeUint32LE(buf, 4, 1002);
+    final hostBytes = ascii.encode('$deviceId.nvdvr.net');
+    final copyLen = hostBytes.length < 50 ? hostBytes.length : 50;
+    buf.setRange(8, 8 + copyLen, hostBytes);
+    writeUint32LE(buf, 58, port);
+    writeUint32LE(buf, 62, deviceId);
+    writeUint32LE(buf, 66, authTicket);
+    writeUint32LE(buf, 70, sessionId);
+    writeUint32LE(buf, 74, hdQuality ? 1 : 0);
+    return buf;
+  }
+
   static Uint8List buildAudioFramePacket(
     Uint8List payload256, {
     required int frameId,
+    bool useCloudRelay = false,
   }) {
     final pkt = Uint8List(16 + payload256.length);
-    writeUint32LE(pkt, 0, cmdAudioFrame);
+    writeUint32LE(
+      pkt,
+      0,
+      useCloudRelay ? cmdRelayAudioFrame : cmdAudioFrame,
+    );
     pkt[4] = 1;
     pkt[5] = 0;
     pkt[6] = 0x16;
@@ -96,14 +130,17 @@ class V380TalkClient {
     _pcmBuffer.clear();
     _frameId = 0;
 
-    if (authTicket <= 0 || deviceVersion <= 0) {
+    if (authTicket <= 0 ||
+        deviceVersion <= 0 ||
+        (useCloudRelay && sessionId <= 0)) {
       final authClient = V380Client(
         ip: ip,
         port: port,
         deviceId: deviceId,
         username: username,
         password: password,
-        streamQuality: 0,
+        streamQuality: hdQuality ? 1 : 0,
+        useCloudRelay: useCloudRelay,
       );
       final auth = await authClient.getAuthTicket();
       if (!auth.success) {
@@ -115,6 +152,7 @@ class V380TalkClient {
         );
       }
       authTicket = auth.authTicket;
+      sessionId = auth.sessionId;
       deviceVersion = auth.deviceVersion;
     }
 
@@ -130,15 +168,22 @@ class V380TalkClient {
 
       final handshakeBuffer = <int>[];
       final handshakeCompleter = Completer<Uint8List?>();
+      final replyLen = useCloudRelay ? 32 : 16;
 
       _socketSub = sock.listen(
         (Uint8List chunk) {
           if (!handshakeCompleter.isCompleted) {
             handshakeBuffer.addAll(chunk);
-            if (handshakeBuffer.length >= 16) {
-              handshakeCompleter.complete(
-                Uint8List.fromList(handshakeBuffer.sublist(0, 16)),
+            while (!handshakeCompleter.isCompleted &&
+                handshakeBuffer.length >= replyLen) {
+              final pkt = Uint8List.fromList(
+                handshakeBuffer.sublist(0, replyLen),
               );
+              handshakeBuffer.removeRange(0, replyLen);
+              if (useCloudRelay && readUint32LE(pkt, 0) == 2000) {
+                continue;
+              }
+              handshakeCompleter.complete(pkt);
               handshakeBuffer.clear();
             }
           }
@@ -162,15 +207,25 @@ class V380TalkClient {
       );
 
       sock.add(
-        buildTalkRequestPacket(
-          deviceId: deviceId,
-          authTicket: authTicket,
-        ),
+        useCloudRelay
+            ? buildRelayTalkRequestPacket(
+                deviceId: deviceId,
+                port: port,
+                authTicket: authTicket,
+                sessionId: sessionId,
+                hdQuality: hdQuality,
+              )
+            : buildTalkRequestPacket(
+                deviceId: deviceId,
+                authTicket: authTicket,
+              ),
       );
       await sock.flush();
 
       final reply = await handshakeCompleter.future.timeout(
-        const Duration(seconds: 5),
+        useCloudRelay
+            ? const Duration(seconds: 8)
+            : const Duration(seconds: 5),
         onTimeout: () => null,
       );
 
@@ -255,7 +310,11 @@ class V380TalkClient {
         V380Crypto.encryptAudioFrame(payload, key);
       }
 
-      final packet = buildAudioFramePacket(payload, frameId: _frameId);
+      final packet = buildAudioFramePacket(
+        payload,
+        frameId: _frameId,
+        useCloudRelay: useCloudRelay,
+      );
       _frameId = (_frameId + 1) & 0xFF;
 
       try {

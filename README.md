@@ -1,8 +1,8 @@
 # CCTV380 Local
 
-Client Flutter untuk akses langsung kamera IP V380 di jaringan lokal (LAN) via protokol biner proprietary TCP port `8800`, tanpa cloud relay dan tanpa iklan.
+Client Flutter untuk akses langsung kamera IP V380 via jaringan lokal (LAN) maupun jaringan luar (Cloud Relay P2P) di TCP port `8800`, tanpa perlu login akun V380 Pro dan tanpa iklan.
 
-Aplikasi ini menjembatani stream biner terenkripsi dari kamera ke RTSP loopback server lokal (`127.0.0.1`) di dalam Dart `Isolate`, lalu memutarnya lewat `media_kit` (libmpv).
+Aplikasi ini otomatis memprioritaskan koneksi Direct LAN (`192.168.1.x:8800`) untuk latensi minimal saat di Wi-Fi rumah, dan melakukan fallback ke **V380 Cloud Relay** (`dispatch.av380.net:8001` / `dispa1.av380.net:8001`) saat berada di jaringan 4G/5G atau Wi-Fi lain. Stream biner terenkripsi dijembatani ke RTSP loopback server lokal (`127.0.0.1`) di dalam Dart `Isolate`, lalu diputar lewat `media_kit` (libmpv).
 
 ---
 
@@ -58,6 +58,7 @@ Beranda (`HomeScreen`) tidak menjalankan banyak live stream bersamaan untuk meng
 
 ## Fitur
 
+- **Hybrid Auto-Route (`ConnectionMode`)**: Prioritas koneksi **LAN-First** dengan fallback otomatis ke **Cloud Relay** via `V380CloudDispatch` (`dispatch.av380.net:8001` / `dispa1.av380.net:8001`) — bisa juga dipaksa ke `LAN Saja` atau `Cloud Relay`.
 - **LAN Auto-Discovery**: Broadcast UDP `NVDEVSEARCH^100` pada port `10008` / `10009` + fallback subnet broadcast untuk mendeteksi IP, MAC, dan Device ID kamera.
 - **Manajemen Kamera**: Tambah, edit, hapus, konfigurasi kredensial, pilih kualitas default (HD/SD), atau pakai Custom RTSP URL jika kamera mengekspos RTSP native.
 - **Kontrol Kamera (`V380Commands`)**:
@@ -89,7 +90,8 @@ lib/
 │   ├── byte_utils.dart                     # BufferedSocketReader & helper little-endian
 │   ├── local_rtsp_server.dart              # RTSP/RTP TCP interleaved loopback server
 │   ├── v380_audio_codec.dart               # Decoder IMA-ADPCM -> G.711 A-law (PCMA)
-│   ├── v380_client.dart                    # Implementasi protokol TCP V380 (:8800)
+│   ├── v380_client.dart                    # Implementasi protokol TCP V380 (:8800, LAN & Relay)
+│   ├── v380_cloud_dispatch.dart            # Query dispatch server relay (get_stream_server)
 │   ├── v380_commands.dart                  # Payload biner PTZ, light, dan image mode
 │   ├── v380_crypto.dart                    # AES-128-ECB password & media decryptor
 │   ├── v380_discovery.dart                 # UDP LAN scanner (NVDEVSEARCH^100)

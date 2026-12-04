@@ -53,6 +53,8 @@ class LocalRtspServer {
     _cachedSps = null;
     _cachedPps = null;
     _lastKeyframe = null;
+    _width = 0;
+    _height = 0;
     _keyframeSeq = 0;
   }
 

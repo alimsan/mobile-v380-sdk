@@ -24,10 +24,12 @@ void main() {
       'CCTV_1_PASSWORD': 'test_password',
       'CCTV_1_HD': 'true',
       'CCTV_1_THUMBNAIL_SECONDS': '12',
+      'CCTV_1_MODE': 'cloud',
       'CCTV_2_IP': '192.168.1.101',
       'CCTV_2_DEVICE_ID': '87654321',
       'CCTV_2_PASSWORD': 'test_password_2',
       'CCTV_2_HD': 'false',
+      'CCTV_2_MODE': 'lan',
       'CCTV_3_IP': '192.168.1.102',
       'CCTV_3_DEVICE_ID': '11112222',
       'CCTV_3_THUMBNAIL_SECONDS': '0',
@@ -43,11 +45,15 @@ void main() {
     expect(cams[0].password, 'test_password');
     expect(cams[0].hdQuality, isTrue);
     expect(cams[0].thumbnailCaptureSeconds, 12);
+    expect(cams[0].connectionMode, ConnectionMode.cloudRelay);
 
     expect(cams[1].id, 'cam_87654321');
     expect(cams[1].name, 'CCTV 2');
     expect(cams[1].hdQuality, isFalse);
     expect(cams[1].thumbnailCaptureSeconds, 9);
+    expect(cams[1].connectionMode, ConnectionMode.lanOnly);
+
+    expect(cams[2].connectionMode, ConnectionMode.auto);
 
     expect(cams[2].thumbnailCaptureSeconds, CameraConfig.minThumbnailCaptureSeconds);
     expect(cams[3].thumbnailCaptureSeconds, CameraConfig.maxThumbnailCaptureSeconds);
@@ -56,23 +62,28 @@ void main() {
     expect(cams[0].name, 'Updated');
   });
 
-  test('CameraConfig JSON round-trips thumbnailCaptureSeconds and defaults safely', () {
+  test('CameraConfig JSON round-trips thumbnailCaptureSeconds, connectionMode, and defaults safely', () {
     const cam = CameraConfig(
       id: 'cam_1',
       name: 'Cam 1',
       ip: '192.168.1.100',
       deviceId: 12345678,
       thumbnailCaptureSeconds: 15,
+      connectionMode: ConnectionMode.cloudRelay,
     );
     final decoded = CameraConfig.fromJson(cam.toJson());
     expect(decoded.thumbnailCaptureSeconds, 15);
+    expect(decoded.connectionMode, ConnectionMode.cloudRelay);
 
-    final legacyJson = cam.toJson()..remove('thumbnailCaptureSeconds');
+    final legacyJson = cam.toJson()
+      ..remove('thumbnailCaptureSeconds')
+      ..remove('connectionMode');
     final decodedLegacy = CameraConfig.fromJson(legacyJson);
     expect(
       decodedLegacy.thumbnailCaptureSeconds,
       CameraConfig.defaultThumbnailCaptureSeconds,
     );
+    expect(decodedLegacy.connectionMode, ConnectionMode.auto);
   });
 
   test('EnvConfig.parseDotEnv parses comments, quotes, and CRLF cleanly', () {

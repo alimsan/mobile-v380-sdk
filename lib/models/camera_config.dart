@@ -1,5 +1,7 @@
 import '../config/env_config.dart';
 
+enum ConnectionMode { auto, lanOnly, cloudRelay }
+
 class CameraConfig {
   static const int defaultThumbnailCaptureSeconds = 6;
   static const int minThumbnailCaptureSeconds = 1;
@@ -17,6 +19,7 @@ class CameraConfig {
   final bool useCustomRtsp;
   final String customRtspUrl;
   final int thumbnailCaptureSeconds;
+  final ConnectionMode connectionMode;
 
   const CameraConfig({
     required this.id,
@@ -31,6 +34,7 @@ class CameraConfig {
     this.useCustomRtsp = false,
     this.customRtspUrl = '',
     this.thumbnailCaptureSeconds = defaultThumbnailCaptureSeconds,
+    this.connectionMode = ConnectionMode.auto,
   });
 
   CameraConfig copyWith({
@@ -46,6 +50,7 @@ class CameraConfig {
     bool? useCustomRtsp,
     String? customRtspUrl,
     int? thumbnailCaptureSeconds,
+    ConnectionMode? connectionMode,
   }) {
     return CameraConfig(
       id: id ?? this.id,
@@ -61,6 +66,7 @@ class CameraConfig {
       customRtspUrl: customRtspUrl ?? this.customRtspUrl,
       thumbnailCaptureSeconds:
           thumbnailCaptureSeconds ?? this.thumbnailCaptureSeconds,
+      connectionMode: connectionMode ?? this.connectionMode,
     );
   }
 
@@ -78,6 +84,7 @@ class CameraConfig {
       'useCustomRtsp': useCustomRtsp,
       'customRtspUrl': customRtspUrl,
       'thumbnailCaptureSeconds': thumbnailCaptureSeconds,
+      'connectionMode': connectionMode.name,
     };
   }
 
@@ -86,6 +93,11 @@ class CameraConfig {
     final thumbSec = (rawThumbSec ?? defaultThumbnailCaptureSeconds).clamp(
       minThumbnailCaptureSeconds,
       maxThumbnailCaptureSeconds,
+    );
+    final rawMode = json['connectionMode'] as String?;
+    final mode = ConnectionMode.values.firstWhere(
+      (m) => m.name == rawMode,
+      orElse: () => ConnectionMode.auto,
     );
     return CameraConfig(
       id: json['id'] as String? ?? '',
@@ -100,6 +112,7 @@ class CameraConfig {
       useCustomRtsp: json['useCustomRtsp'] as bool? ?? false,
       customRtspUrl: json['customRtspUrl'] as String? ?? '',
       thumbnailCaptureSeconds: thumbSec,
+      connectionMode: mode,
     );
   }
 

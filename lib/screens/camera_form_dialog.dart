@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../models/camera_config.dart';
 import '../protocol/v380_client.dart';
+import '../protocol/v380_cloud_dispatch.dart';
 
 class CameraFormDialog extends StatefulWidget {
   final CameraConfig? initial;
@@ -30,6 +31,7 @@ class _CameraFormDialogState extends State<CameraFormDialog> {
 
   bool _hdQuality = true;
   bool _useCustomRtsp = false;
+  ConnectionMode _connectionMode = ConnectionMode.auto;
   bool _obscurePassword = true;
   bool _testingLogin = false;
   bool? _testSuccess;
@@ -55,6 +57,7 @@ class _CameraFormDialogState extends State<CameraFormDialog> {
     );
     _hdQuality = c?.hdQuality ?? true;
     _useCustomRtsp = c?.useCustomRtsp ?? false;
+    _connectionMode = c?.connectionMode ?? ConnectionMode.auto;
   }
 
   @override
@@ -79,24 +82,80 @@ class _CameraFormDialogState extends State<CameraFormDialog> {
       _testMessage = 'Menghubungi kamera...';
     });
 
-    final client = V380Client(
-      ip: _ipCtrl.text.trim(),
-      port: int.tryParse(_portCtrl.text.trim()) ?? 8800,
-      deviceId: int.tryParse(_deviceIdCtrl.text.trim()) ?? 0,
-      username: _usernameCtrl.text.trim().isEmpty
-          ? 'admin'
-          : _usernameCtrl.text.trim(),
-      password: _passwordCtrl.text,
-      streamQuality: _hdQuality ? 1 : 0,
-    );
+    final ip = _ipCtrl.text.trim();
+    final port = int.tryParse(_portCtrl.text.trim()) ?? 8800;
+    final devId = int.tryParse(_deviceIdCtrl.text.trim()) ?? 0;
+    final user =
+        _usernameCtrl.text.trim().isEmpty ? 'admin' : _usernameCtrl.text.trim();
+    final pass = _passwordCtrl.text;
+    final quality = _hdQuality ? 1 : 0;
 
-    final res = await client.getAuthTicket();
+    AuthResult res = const AuthResult(
+      success: false,
+      message: 'Tidak ada jalur koneksi tersedia.',
+    );
+    String routeLabel = 'LAN';
+
+    if (_connectionMode != ConnectionMode.cloudRelay && ip.isNotEmpty) {
+      final lanClient = V380Client(
+        ip: ip,
+        port: port,
+        deviceId: devId,
+        username: user,
+        password: pass,
+        streamQuality: quality,
+        useCloudRelay: false,
+      );
+      res = await lanClient.getAuthTicket(
+        connectTimeout: _connectionMode == ConnectionMode.auto
+            ? const Duration(milliseconds: 2200)
+            : const Duration(seconds: 5),
+      );
+    }
+
+    if (!res.success &&
+        !res.isFatalAuthError &&
+        _connectionMode != ConnectionMode.lanOnly &&
+        mounted) {
+      setState(() => _testMessage = 'Mencari server Cloud Relay...');
+      final relays = await V380CloudDispatch.fetchRelayIps(devId);
+      for (final relayIp in relays) {
+        if (!mounted) return;
+        setState(
+          () => _testMessage = 'Menguji Cloud Relay ($relayIp)...',
+        );
+        final relayClient = V380Client(
+          ip: relayIp,
+          port: port,
+          deviceId: devId,
+          username: user,
+          password: pass,
+          streamQuality: quality,
+          useCloudRelay: true,
+        );
+        res = await relayClient.getAuthTicket(
+          connectTimeout: const Duration(seconds: 5),
+        );
+        if (res.success) {
+          routeLabel = 'Cloud Relay ($relayIp)';
+          break;
+        }
+        if (res.isFatalAuthError) break;
+      }
+      if (!res.success && relays.isEmpty && _connectionMode == ConnectionMode.cloudRelay) {
+        res = const AuthResult(
+          success: false,
+          message: 'Gagal menghubungi server Cloud Relay V380.',
+        );
+      }
+    }
+
     if (!mounted) return;
     setState(() {
       _testingLogin = false;
       _testSuccess = res.success;
       _testMessage = res.success
-          ? 'Login berhasil! (ver=${res.deviceVersion}, ticket=${res.authTicket})'
+          ? 'Login via $routeLabel berhasil! (ver=${res.deviceVersion}, ticket=${res.authTicket})'
           : res.message;
     });
   }
@@ -130,6 +189,7 @@ class _CameraFormDialogState extends State<CameraFormDialog> {
         useCustomRtsp: _useCustomRtsp,
         customRtspUrl: _rtspCtrl.text.trim(),
         thumbnailCaptureSeconds: thumbSec,
+        connectionMode: _connectionMode,
       ),
     );
   }
@@ -220,11 +280,16 @@ class _CameraFormDialogState extends State<CameraFormDialog> {
                         flex: 2,
                         child: TextFormField(
                           controller: _ipCtrl,
-                          decoration:
-                              const InputDecoration(labelText: 'IP Kamera'),
-                          validator: (v) => (v == null || v.trim().isEmpty)
-                              ? 'Wajib diisi'
-                              : null,
+                          decoration: const InputDecoration(
+                            labelText: 'IP Kamera (LAN)',
+                          ),
+                          validator: (v) {
+                            if (_connectionMode == ConnectionMode.lanOnly &&
+                                (v == null || v.trim().isEmpty)) {
+                              return 'Wajib diisi untuk mode LAN';
+                            }
+                            return null;
+                          },
                         ),
                       ),
                       const SizedBox(width: 10),
@@ -276,6 +341,33 @@ class _CameraFormDialogState extends State<CameraFormDialog> {
                         ),
                       ),
                     ),
+                  ),
+                  const SizedBox(height: 8),
+                  DropdownButtonFormField<ConnectionMode>(
+                    initialValue: _connectionMode,
+                    decoration: const InputDecoration(
+                      labelText: 'Mode Koneksi',
+                      helperText: 'Auto memakai LAN di rumah & Cloud Relay di luar',
+                    ),
+                    items: const [
+                      DropdownMenuItem(
+                        value: ConnectionMode.auto,
+                        child: Text('Auto (LAN -> Cloud)'),
+                      ),
+                      DropdownMenuItem(
+                        value: ConnectionMode.lanOnly,
+                        child: Text('LAN Saja'),
+                      ),
+                      DropdownMenuItem(
+                        value: ConnectionMode.cloudRelay,
+                        child: Text('Cloud Relay'),
+                      ),
+                    ],
+                    onChanged: (mode) {
+                      if (mode != null) {
+                        setState(() => _connectionMode = mode);
+                      }
+                    },
                   ),
                   const SizedBox(height: 8),
                   SwitchListTile.adaptive(

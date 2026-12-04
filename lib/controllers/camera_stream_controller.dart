@@ -362,7 +362,8 @@ class CameraStreamController extends ChangeNotifier {
         _config.password != updated.password ||
         _config.hdQuality != updated.hdQuality ||
         _config.useCustomRtsp != updated.useCustomRtsp ||
-        _config.customRtspUrl != updated.customRtspUrl;
+        _config.customRtspUrl != updated.customRtspUrl ||
+        _config.connectionMode != updated.connectionMode;
     _config = updated;
     notifyListeners();
     if (needsRestart) {

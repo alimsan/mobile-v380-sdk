@@ -50,6 +50,7 @@ class V380Client {
   final String username;
   final String password;
   final int streamQuality; // 0 = SD, 1 = HD
+  final bool useCloudRelay;
 
   Socket? _streamSocket;
   BufferedSocketReader? _streamReader;
@@ -73,37 +74,102 @@ class V380Client {
     required this.username,
     required this.password,
     required this.streamQuality,
+    this.useCloudRelay = false,
   });
 
   bool get isStopped => _stopped;
   VideoCodec get detectedCodec => _detectedCodec;
+  String get cloudHostname => '$deviceId.nvdvr.net';
 
-  Future<AuthResult> getAuthTicket() async {
+  static Uint8List buildAuthPacket({
+    required int deviceId,
+    required int port,
+    required String username,
+    required Uint8List encryptedPassword,
+    required bool useCloudRelay,
+  }) {
+    final cmd1167 = Uint8List(520);
+    writeUint32LE(cmd1167, 0, 1167);
+    writeUint32LE(cmd1167, 4, useCloudRelay ? 1022 : 120);
+    cmd1167[8] = 31;
+    writeUint32LE(cmd1167, 9, 1);
+    writeUint32LE(cmd1167, 13, deviceId);
+
+    final userBytes = ascii.encode(username);
+    final pwCopyLen =
+        encryptedPassword.length < 64 ? encryptedPassword.length : 64;
+
+    if (useCloudRelay) {
+      final hostBytes = ascii.encode('$deviceId.nvdvr.net');
+      final hostCopyLen = hostBytes.length < 50 ? hostBytes.length : 50;
+      cmd1167.setRange(17, 17 + hostCopyLen, hostBytes);
+      writeUint32LE(cmd1167, 67, port);
+      final userCopyLen = userBytes.length < 32 ? userBytes.length : 32;
+      cmd1167.setRange(71, 71 + userCopyLen, userBytes);
+      cmd1167.setRange(103, 103 + pwCopyLen, encryptedPassword);
+    } else {
+      final userCopyLen = userBytes.length < 32 ? userBytes.length : 32;
+      cmd1167.setRange(49, 49 + userCopyLen, userBytes);
+      cmd1167.setRange(81, 81 + pwCopyLen, encryptedPassword);
+    }
+    return cmd1167;
+  }
+
+  static Uint8List buildStreamLoginPacket({
+    required int deviceId,
+    required int port,
+    required int authTicket,
+    required int sessionId,
+    required int streamQuality,
+    required bool useCloudRelay,
+  }) {
+    final cmd301 = Uint8List(256);
+    writeUint32LE(cmd301, 0, 301);
+    if (useCloudRelay) {
+      writeUint32LE(cmd301, 4, 1022);
+      final hostBytes = ascii.encode('$deviceId.nvdvr.net');
+      final hostCopyLen = hostBytes.length < 50 ? hostBytes.length : 50;
+      cmd301.setRange(8, 8 + hostCopyLen, hostBytes);
+      writeUint32LE(cmd301, 58, port);
+      writeUint32LE(cmd301, 62, deviceId);
+      writeUint32LE(cmd301, 66, authTicket);
+      writeUint32LE(cmd301, 70, sessionId);
+      writeUint32LE(cmd301, 74, streamQuality); // 0=SD, 1=HD
+      cmd301[78] = 20;
+      writeUint32LE(cmd301, 79, 1);
+    } else {
+      writeUint32LE(cmd301, 4, deviceId);
+      writeUint32LE(cmd301, 8, 0);
+      writeUint16LE(cmd301, 12, 20);
+      writeUint32LE(cmd301, 14, authTicket);
+      writeUint32LE(cmd301, 22, 4097); // Audio ON
+      writeUint32LE(cmd301, 26, streamQuality); // 0=SD, 1=HD
+    }
+    return cmd301;
+  }
+
+  Future<AuthResult> getAuthTicket({
+    Duration connectTimeout = const Duration(seconds: 5),
+  }) async {
     Socket? authSocket;
     BufferedSocketReader? reader;
     try {
       authSocket = await Socket.connect(
         ip,
         port,
-        timeout: const Duration(seconds: 5),
+        timeout: connectTimeout,
       );
       authSocket.setOption(SocketOption.tcpNoDelay, true);
       reader = BufferedSocketReader(authSocket);
 
       final encryptedPassword = V380Crypto.generatePassword(password);
-      final userBytes = ascii.encode(username);
-      final cmd1167 = Uint8List(520);
-      writeUint32LE(cmd1167, 0, 1167);
-      writeUint32LE(cmd1167, 4, 120);
-      cmd1167[8] = 31;
-      writeUint32LE(cmd1167, 9, 1);
-      writeUint32LE(cmd1167, 13, deviceId);
-
-      final userCopyLen = userBytes.length < 32 ? userBytes.length : 32;
-      cmd1167.setRange(49, 49 + userCopyLen, userBytes);
-      final pwCopyLen =
-          encryptedPassword.length < 64 ? encryptedPassword.length : 64;
-      cmd1167.setRange(81, 81 + pwCopyLen, encryptedPassword);
+      final cmd1167 = buildAuthPacket(
+        deviceId: deviceId,
+        port: port,
+        username: username,
+        encryptedPassword: encryptedPassword,
+        useCloudRelay: useCloudRelay,
+      );
 
       authSocket.add(cmd1167);
       await authSocket.flush();
@@ -129,6 +195,13 @@ class V380Client {
 
       final loginResult = readUint32LE(resp, 4);
       if (loginResult != 1001) {
+        if (loginResult == 1002) {
+          return const AuthResult(
+            success: false,
+            isFatalAuthError: false,
+            message: 'Kamera tidak ditemukan di relay ini (kode 1002).',
+          );
+        }
         final msg = switch (loginResult) {
           1011 =>
             'Username tidak ditemukan di kamera (kode 1011). Cek username di V380 Pro (default: admin).',
@@ -187,23 +260,39 @@ class V380Client {
       _streamSocket = sock;
       _streamReader = BufferedSocketReader(sock);
 
-      final cmd301 = Uint8List(256);
-      writeUint32LE(cmd301, 0, 301);
-      writeUint32LE(cmd301, 4, deviceId);
-      writeUint32LE(cmd301, 8, 0);
-      writeUint16LE(cmd301, 12, 20);
-      writeUint32LE(cmd301, 14, authTicket);
-      writeUint32LE(cmd301, 22, 4097); // Audio ON
-      writeUint32LE(cmd301, 26, streamQuality); // 0=SD, 1=HD
+      final cmd301 = buildStreamLoginPacket(
+        deviceId: deviceId,
+        port: port,
+        authTicket: authTicket,
+        sessionId: sessionId,
+        streamQuality: streamQuality,
+        useCloudRelay: useCloudRelay,
+      );
 
       sock.add(cmd301);
       await sock.flush();
 
-      final resp401 = await _streamReader!.readAvailableAtLeast(
-        25,
-        maxBytes: 412,
-        timeout: const Duration(seconds: 5),
-      );
+      Uint8List? resp401;
+      if (useCloudRelay) {
+        for (int attempt = 0; attempt < 5; attempt++) {
+          final block = await _streamReader!.readExact(
+            32,
+            timeout: const Duration(seconds: 8),
+          );
+          if (block == null || block.length < 8) break;
+          final cmd = readUint32LE(block, 0);
+          if (cmd == 2000) continue; // Relay keep-alive before camera answers
+          resp401 = block;
+          break;
+        }
+      } else {
+        resp401 = await _streamReader!.readAvailableAtLeast(
+          25,
+          maxBytes: 412,
+          timeout: const Duration(seconds: 5),
+        );
+      }
+
       if (resp401 == null || resp401.length < 8) {
         return const StreamLoginResult(
           success: false,
@@ -227,15 +316,22 @@ class V380Client {
         );
       }
 
-      if (resp401.length >= 18) {
-        communicationVersion = readUint16LE(resp401, 8);
-        final w = readUint32LE(resp401, 10);
-        final h = readUint32LE(resp401, 14);
-        if (w > 0 && w <= 7680) frameWidth = w;
-        if (h > 0 && h <= 4320) frameHeight = h;
-      }
-      if (resp401.length >= 25) {
-        audioBits = resp401[23];
+      if (useCloudRelay) {
+        communicationVersion = 0;
+        frameWidth = 0;
+        frameHeight = 0;
+        audioBits = deviceVersion > 30 ? 16 : 8;
+      } else {
+        if (resp401.length >= 18) {
+          communicationVersion = readUint16LE(resp401, 8);
+          final w = readUint32LE(resp401, 10);
+          final h = readUint32LE(resp401, 14);
+          if (w > 0 && w <= 7680) frameWidth = w;
+          if (h > 0 && h <= 4320) frameHeight = h;
+        }
+        if (resp401.length >= 25) {
+          audioBits = resp401[23];
+        }
       }
       _audioClockMs = 0;
 
@@ -398,7 +494,9 @@ class V380Client {
     }
 
     if (rawType == 0x16) {
-      final headerLen = audioBits == 16 ? 16 : 20;
+      final isImaAdpcm =
+          audioBits == 16 || (full.length == 272 && deviceVersion > 30);
+      final headerLen = isImaAdpcm ? 16 : 20;
       Uint8List audioPayload = full.length > headerLen
           ? Uint8List.fromList(Uint8List.sublistView(full, headerLen))
           : Uint8List.fromList(full);
@@ -410,7 +508,7 @@ class V380Client {
           V380Crypto.decryptAudioFrame(audioPayload, _aesKey);
         }
       }
-      if (audioBits == 16 && audioPayload.length == 256) {
+      if (isImaAdpcm && audioPayload.length == 256) {
         audioPayload = V380AudioCodec.decodeImaAdpcmBlockToAlaw(audioPayload);
       }
       final ts = _audioClockMs.toInt();

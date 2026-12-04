@@ -20,6 +20,7 @@ class EnvConfig {
       password: String.fromEnvironment('CCTV_1_PASSWORD'),
       hd: String.fromEnvironment('CCTV_1_HD'),
       thumbnailSeconds: String.fromEnvironment('CCTV_1_THUMBNAIL_SECONDS'),
+      mode: String.fromEnvironment('CCTV_1_MODE'),
     ),
     _EnvSlot(
       index: 2,
@@ -33,6 +34,7 @@ class EnvConfig {
       password: String.fromEnvironment('CCTV_2_PASSWORD'),
       hd: String.fromEnvironment('CCTV_2_HD'),
       thumbnailSeconds: String.fromEnvironment('CCTV_2_THUMBNAIL_SECONDS'),
+      mode: String.fromEnvironment('CCTV_2_MODE'),
     ),
     _EnvSlot(
       index: 3,
@@ -46,6 +48,7 @@ class EnvConfig {
       password: String.fromEnvironment('CCTV_3_PASSWORD'),
       hd: String.fromEnvironment('CCTV_3_HD'),
       thumbnailSeconds: String.fromEnvironment('CCTV_3_THUMBNAIL_SECONDS'),
+      mode: String.fromEnvironment('CCTV_3_MODE'),
     ),
     _EnvSlot(
       index: 4,
@@ -59,6 +62,7 @@ class EnvConfig {
       password: String.fromEnvironment('CCTV_4_PASSWORD'),
       hd: String.fromEnvironment('CCTV_4_HD'),
       thumbnailSeconds: String.fromEnvironment('CCTV_4_THUMBNAIL_SECONDS'),
+      mode: String.fromEnvironment('CCTV_4_MODE'),
     ),
   ];
 
@@ -126,6 +130,7 @@ class EnvConfig {
       putIfSet('PASSWORD', slot.password);
       putIfSet('HD', slot.hd);
       putIfSet('THUMBNAIL_SECONDS', slot.thumbnailSeconds);
+      putIfSet('MODE', slot.mode);
     }
     return camerasFromMap(merged);
   }
@@ -150,11 +155,25 @@ class EnvConfig {
               env['${prefix}THUMBNAIL_SECONDS'] ??
                   env['CCTV_THUMBNAIL_SECONDS'] ??
                   '',
+          mode: env['${prefix}MODE'] ?? '',
         ),
       );
       if (cam != null) result.add(cam);
     }
     return result;
+  }
+
+  static ConnectionMode _parseConnectionMode(String raw) {
+    final normalized = raw.trim().toLowerCase();
+    if (normalized == 'lan' || normalized == 'lanonly') {
+      return ConnectionMode.lanOnly;
+    }
+    if (normalized == 'cloud' ||
+        normalized == 'cloudrelay' ||
+        normalized == 'relay') {
+      return ConnectionMode.cloudRelay;
+    }
+    return ConnectionMode.auto;
   }
 
   static CameraConfig? _buildCamera(_EnvSlot slot) {
@@ -190,6 +209,7 @@ class EnvConfig {
       password: slot.password,
       hdQuality: hdQuality,
       thumbnailCaptureSeconds: thumbSeconds,
+      connectionMode: _parseConnectionMode(slot.mode),
     );
   }
 }
@@ -206,6 +226,7 @@ class _EnvSlot {
   final String password;
   final String hd;
   final String thumbnailSeconds;
+  final String mode;
 
   const _EnvSlot({
     required this.index,
@@ -219,5 +240,6 @@ class _EnvSlot {
     required this.password,
     required this.hd,
     required this.thumbnailSeconds,
+    this.mode = '',
   });
 }

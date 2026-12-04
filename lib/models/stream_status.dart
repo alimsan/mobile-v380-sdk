@@ -1,5 +1,7 @@
 import 'frame_data.dart';
 
+enum ActiveRoute { none, lan, cloudRelay }
+
 enum StreamPhase {
   idle,
   authenticating,
@@ -21,7 +23,10 @@ class StreamStatus {
   final int fps;
   final int deviceVersion;
   final int authTicket;
+  final int sessionId;
   final int keyframeSeq;
+  final ActiveRoute activeRoute;
+  final String activeRelayIp;
 
   const StreamStatus({
     this.phase = StreamPhase.idle,
@@ -33,7 +38,10 @@ class StreamStatus {
     this.fps = 0,
     this.deviceVersion = 0,
     this.authTicket = 0,
+    this.sessionId = 0,
     this.keyframeSeq = 0,
+    this.activeRoute = ActiveRoute.none,
+    this.activeRelayIp = '',
   });
 
   StreamStatus copyWith({
@@ -46,7 +54,10 @@ class StreamStatus {
     int? fps,
     int? deviceVersion,
     int? authTicket,
+    int? sessionId,
     int? keyframeSeq,
+    ActiveRoute? activeRoute,
+    String? activeRelayIp,
   }) {
     return StreamStatus(
       phase: phase ?? this.phase,
@@ -58,7 +69,10 @@ class StreamStatus {
       fps: fps ?? this.fps,
       deviceVersion: deviceVersion ?? this.deviceVersion,
       authTicket: authTicket ?? this.authTicket,
+      sessionId: sessionId ?? this.sessionId,
       keyframeSeq: keyframeSeq ?? this.keyframeSeq,
+      activeRoute: activeRoute ?? this.activeRoute,
+      activeRelayIp: activeRelayIp ?? this.activeRelayIp,
     );
   }
 }
