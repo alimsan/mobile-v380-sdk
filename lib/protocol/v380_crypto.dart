@@ -57,6 +57,12 @@ class V380Crypto {
     _transformEcbBlocks(data, alignedSize, aesKey, forEncryption: false);
   }
 
+  static void encryptAudioFrame(Uint8List data, Uint8List aesKey) {
+    final alignedSize = (data.length ~/ 16) * 16;
+    if (alignedSize == 0) return;
+    _transformEcbBlocks(data, alignedSize, aesKey, forEncryption: true);
+  }
+
   static void decryptMediaPre2k(
     Uint8List data,
     Uint8List aesKey, {

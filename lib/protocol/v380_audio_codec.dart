@@ -98,3 +98,76 @@ class V380AudioCodec {
     return aval ^ mask;
   }
 }
+
+/// Stateful encoder producing 256-byte V380 8 kHz mono IMA-ADPCM blocks
+/// from 505 16-bit linear PCM samples.
+class V380ImaAdpcmEncoder {
+  static const int samplesPerBlock = 505;
+  static const int blockByteLength = 256;
+
+  int _stepIndex = 0;
+
+  int get stepIndex => _stepIndex;
+
+  void reset() {
+    _stepIndex = 0;
+  }
+
+  Uint8List encodeBlock(Int16List samples) {
+    if (samples.length != samplesPerBlock) {
+      throw ArgumentError.value(
+        samples.length,
+        'samples.length',
+        'Expected $samplesPerBlock samples per block',
+      );
+    }
+
+    final out = Uint8List(blockByteLength);
+    final first = samples[0];
+    out[0] = first & 0xFF;
+    out[1] = (first >> 8) & 0xFF;
+    out[2] = _stepIndex;
+    out[3] = 0;
+
+    int predictor = first;
+    for (int i = 1; i < samplesPerBlock; i++) {
+      final step = V380AudioCodec._imaStepTable[_stepIndex];
+      int diff = samples[i] - predictor;
+      int code = 0;
+      if (diff < 0) {
+        code = 8;
+        diff = -diff;
+      }
+
+      int delta = step >> 3;
+      if (diff >= step) {
+        code |= 4;
+        diff -= step;
+        delta += step;
+      }
+      if (diff >= (step >> 1)) {
+        code |= 2;
+        diff -= (step >> 1);
+        delta += (step >> 1);
+      }
+      if (diff >= (step >> 2)) {
+        code |= 1;
+        delta += (step >> 2);
+      }
+
+      predictor = (predictor + ((code & 8) != 0 ? -delta : delta))
+          .clamp(-32768, 32767);
+      _stepIndex =
+          (_stepIndex + V380AudioCodec._imaIndexTable[code]).clamp(0, 88);
+
+      final byteIdx = 4 + ((i - 1) >> 1);
+      if ((i & 1) == 1) {
+        out[byteIdx] = code;
+      } else {
+        out[byteIdx] |= code << 4;
+      }
+    }
+
+    return out;
+  }
+}

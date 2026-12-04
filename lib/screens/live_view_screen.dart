@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import '../controllers/camera_stream_controller.dart';
+import '../controllers/talkback_controller.dart';
 import '../models/camera_config.dart';
 import '../models/frame_data.dart';
 import '../models/stream_status.dart';
@@ -27,6 +28,7 @@ class LiveViewScreen extends StatefulWidget {
 class _LiveViewScreenState extends State<LiveViewScreen>
     with WidgetsBindingObserver {
   late CameraStreamController _controller;
+  final TalkbackController _talkback = TalkbackController();
   bool _landscapeMode = false;
   bool _takingSnapshot = false;
   bool _closing = false;
@@ -35,12 +37,27 @@ class _LiveViewScreenState extends State<LiveViewScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _talkback.addListener(_onTalkbackChanged);
     _controller = CameraStreamController(widget.initialCamera);
     _controller.start();
   }
 
+  void _onTalkbackChanged() {
+    if (!_talkback.isActive) {
+      _controller.setTemporaryMute(false);
+    }
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive) {
+      if (_talkback.isActive) {
+        _talkback.stop();
+        _controller.setTemporaryMute(false);
+      }
+      return;
+    }
     if (state == AppLifecycleState.resumed) {
       final phase = _controller.status.phase;
       if (!_controller.isVideoRendered ||
@@ -54,6 +71,8 @@ class _LiveViewScreenState extends State<LiveViewScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _talkback.removeListener(_onTalkbackChanged);
+    _talkback.dispose();
     _controller.dispose();
     if (_landscapeMode) {
       SystemChrome.setPreferredOrientations([
@@ -70,6 +89,8 @@ class _LiveViewScreenState extends State<LiveViewScreen>
   Future<void> _handleBackNavigation() async {
     if (_closing) return;
     _closing = true;
+    await _talkback.stop();
+    await _controller.setTemporaryMute(false);
     if (_controller.isVideoRendered) {
       try {
         final jpeg = await _controller
@@ -111,6 +132,29 @@ class _LiveViewScreenState extends State<LiveViewScreen>
     }
   }
 
+  Future<void> _toggleTalkback() async {
+    if (_talkback.isActive) {
+      await _talkback.stop();
+      await _controller.setTemporaryMute(false);
+      return;
+    }
+
+    await _controller.setTemporaryMute(true);
+    final err = await _talkback.start(
+      _controller.config,
+      authTicket: _controller.status.authTicket,
+      deviceVersion: _controller.status.deviceVersion,
+    );
+    if (err != null) {
+      await _controller.setTemporaryMute(false);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(err)),
+        );
+      }
+    }
+  }
+
   Future<void> _takeSnapshot() async {
     if (_takingSnapshot) return;
     setState(() => _takingSnapshot = true);
@@ -141,7 +185,7 @@ class _LiveViewScreenState extends State<LiveViewScreen>
         }
       },
       child: ListenableBuilder(
-        listenable: _controller,
+        listenable: Listenable.merge([_controller, _talkback]),
         builder: (context, _) {
           final cfg = _controller.config;
           final status = _controller.status;
@@ -295,12 +339,54 @@ class _LiveViewScreenState extends State<LiveViewScreen>
                               ),
                             ),
                           ),
+                        if (_talkback.isTalking)
+                          Positioned(
+                            top: 12,
+                            left: 12,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFDA3633)
+                                    .withValues(alpha: 0.9),
+                                borderRadius: BorderRadius.circular(20),
+                              ),
+                              child: const Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.mic_rounded,
+                                    color: Colors.white,
+                                    size: 14,
+                                  ),
+                                  SizedBox(width: 6),
+                                  Text(
+                                    'MIC AKTIF • BERBICARA',
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
                         Positioned(
                           right: 12,
                           bottom: 12,
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
+                              if (!cfg.useCustomRtsp) ...[
+                                _OverlayMicBtn(
+                                  state: _talkback.state,
+                                  onTap: _toggleTalkback,
+                                ),
+                                const SizedBox(width: 8),
+                              ],
                               _OverlayCircleBtn(
                                 icon: _controller.isMuted
                                     ? Icons.volume_off_rounded
@@ -334,99 +420,147 @@ class _LiveViewScreenState extends State<LiveViewScreen>
                           top: BorderSide(color: Color(0xFF30363D)),
                         ),
                       ),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.center,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          PtzControlPad(
-                            onCommand: _controller.sendControl,
-                            size: 152,
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              PtzControlPad(
+                                onCommand: _controller.sendControl,
+                                size: 152,
+                              ),
+                              const SizedBox(width: 16),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  children: [
+                                    const Text(
+                                      'Lampu Sorot',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: Color(0xFF8B949E),
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 6),
+                                    Wrap(
+                                      spacing: 6,
+                                      runSpacing: 6,
+                                      children: [
+                                        _CmdChip(
+                                          label: 'On',
+                                          icon: Icons.lightbulb_rounded,
+                                          onTap: () => _controller.sendControl(
+                                            V380ControlCommand.lightOn,
+                                          ),
+                                        ),
+                                        _CmdChip(
+                                          label: 'Off',
+                                          icon: Icons.lightbulb_outline_rounded,
+                                          onTap: () => _controller.sendControl(
+                                            V380ControlCommand.lightOff,
+                                          ),
+                                        ),
+                                        _CmdChip(
+                                          label: 'Auto',
+                                          icon: Icons.auto_mode_rounded,
+                                          onTap: () => _controller.sendControl(
+                                            V380ControlCommand.lightAuto,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 12),
+                                    const Text(
+                                      'Mode Gambar & Orientasi',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: Color(0xFF8B949E),
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 6),
+                                    Wrap(
+                                      spacing: 6,
+                                      runSpacing: 6,
+                                      children: [
+                                        _CmdChip(
+                                          label: 'Warna',
+                                          icon: Icons.wb_sunny_outlined,
+                                          onTap: () => _controller.sendControl(
+                                            V380ControlCommand.imageColor,
+                                          ),
+                                        ),
+                                        _CmdChip(
+                                          label: 'IR B&W',
+                                          icon: Icons.nightlight_round,
+                                          onTap: () => _controller.sendControl(
+                                            V380ControlCommand.imageBw,
+                                          ),
+                                        ),
+                                        _CmdChip(
+                                          label: 'Auto',
+                                          icon: Icons.hdr_auto_outlined,
+                                          onTap: () => _controller.sendControl(
+                                            V380ControlCommand.imageAuto,
+                                          ),
+                                        ),
+                                        _CmdChip(
+                                          label: 'Flip',
+                                          icon: Icons.flip_camera_android_rounded,
+                                          onTap: () => _controller.sendControl(
+                                            V380ControlCommand.imageFlip,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
                           ),
-                          const SizedBox(width: 16),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                const Text(
-                                  'Lampu Sorot',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: Color(0xFF8B949E),
-                                    fontWeight: FontWeight.w600,
+                          const SizedBox(height: 12),
+                          FilledButton.icon(
+                            onPressed: _toggleTalkback,
+                            style: FilledButton.styleFrom(
+                              backgroundColor: _talkback.isTalking
+                                  ? const Color(0xFFDA3633)
+                                  : _talkback.isConnecting
+                                      ? const Color(0xFFD29922)
+                                      : const Color(0xFF21262D),
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(vertical: 12),
+                              side: BorderSide(
+                                color: _talkback.isTalking
+                                    ? const Color(0xFFF85149)
+                                    : const Color(0xFF30363D),
+                              ),
+                            ),
+                            icon: _talkback.isConnecting
+                                ? const SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: Colors.white,
+                                    ),
+                                  )
+                                : Icon(
+                                    _talkback.isTalking
+                                        ? Icons.mic_off_rounded
+                                        : Icons.mic_rounded,
                                   ),
-                                ),
-                                const SizedBox(height: 6),
-                                Wrap(
-                                  spacing: 6,
-                                  runSpacing: 6,
-                                  children: [
-                                    _CmdChip(
-                                      label: 'On',
-                                      icon: Icons.lightbulb_rounded,
-                                      onTap: () => _controller.sendControl(
-                                        V380ControlCommand.lightOn,
-                                      ),
-                                    ),
-                                    _CmdChip(
-                                      label: 'Off',
-                                      icon: Icons.lightbulb_outline_rounded,
-                                      onTap: () => _controller.sendControl(
-                                        V380ControlCommand.lightOff,
-                                      ),
-                                    ),
-                                    _CmdChip(
-                                      label: 'Auto',
-                                      icon: Icons.auto_mode_rounded,
-                                      onTap: () => _controller.sendControl(
-                                        V380ControlCommand.lightAuto,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                const SizedBox(height: 12),
-                                const Text(
-                                  'Mode Gambar & Orientasi',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: Color(0xFF8B949E),
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                                const SizedBox(height: 6),
-                                Wrap(
-                                  spacing: 6,
-                                  runSpacing: 6,
-                                  children: [
-                                    _CmdChip(
-                                      label: 'Warna',
-                                      icon: Icons.wb_sunny_outlined,
-                                      onTap: () => _controller.sendControl(
-                                        V380ControlCommand.imageColor,
-                                      ),
-                                    ),
-                                    _CmdChip(
-                                      label: 'IR B&W',
-                                      icon: Icons.nightlight_round,
-                                      onTap: () => _controller.sendControl(
-                                        V380ControlCommand.imageBw,
-                                      ),
-                                    ),
-                                    _CmdChip(
-                                      label: 'Auto',
-                                      icon: Icons.hdr_auto_outlined,
-                                      onTap: () => _controller.sendControl(
-                                        V380ControlCommand.imageAuto,
-                                      ),
-                                    ),
-                                    _CmdChip(
-                                      label: 'Flip',
-                                      icon: Icons.flip_camera_android_rounded,
-                                      onTap: () => _controller.sendControl(
-                                        V380ControlCommand.imageFlip,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ],
+                            label: Text(
+                              _talkback.isConnecting
+                                  ? 'Menghubungkan Mikrofon...'
+                                  : _talkback.isTalking
+                                      ? 'Berhenti Bicara (Mikrofon Aktif)'
+                                      : 'Bicara ke CCTV',
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
                           ),
                         ],
@@ -437,6 +571,49 @@ class _LiveViewScreenState extends State<LiveViewScreen>
             ),
           );
         },
+      ),
+    );
+  }
+}
+
+class _OverlayMicBtn extends StatelessWidget {
+  final TalkbackState state;
+  final VoidCallback onTap;
+
+  const _OverlayMicBtn({
+    required this.state,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isTalking = state == TalkbackState.talking;
+    final isConnecting = state == TalkbackState.connecting;
+    return Material(
+      color: isTalking
+          ? const Color(0xFFDA3633).withValues(alpha: 0.9)
+          : Colors.black.withValues(alpha: 0.65),
+      shape: const CircleBorder(),
+      child: InkWell(
+        customBorder: const CircleBorder(),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(10),
+          child: isConnecting
+              ? const SizedBox(
+                  width: 22,
+                  height: 22,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Colors.white,
+                  ),
+                )
+              : Icon(
+                  isTalking ? Icons.mic_rounded : Icons.mic_none_rounded,
+                  color: Colors.white,
+                  size: 22,
+                ),
+        ),
       ),
     );
   }

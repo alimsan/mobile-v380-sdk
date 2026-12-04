@@ -37,6 +37,7 @@ class V380StreamIsolate {
           height: msg['height'] as int? ?? 0,
           fps: msg['fps'] as int? ?? 0,
           deviceVersion: msg['deviceVersion'] as int? ?? 0,
+          authTicket: msg['authTicket'] as int? ?? 0,
         );
         if (!_statusController.isClosed) {
           _statusController.add(status);
@@ -121,6 +122,7 @@ Future<void> _isolateEntry(Map<String, dynamic> args) async {
     int height = 0,
     int fps = 0,
     int deviceVersion = 0,
+    int authTicket = 0,
   }) {
     replyPort.send(<String, dynamic>{
       'phase': phase.index,
@@ -131,6 +133,7 @@ Future<void> _isolateEntry(Map<String, dynamic> args) async {
       'height': height,
       'fps': fps,
       'deviceVersion': deviceVersion,
+      'authTicket': authTicket,
     });
   }
 
@@ -192,6 +195,7 @@ Future<void> _isolateEntry(Map<String, dynamic> args) async {
       phase: StreamPhase.connecting,
       message: 'Membuka sesi stream...',
       deviceVersion: auth.deviceVersion,
+      authTicket: auth.authTicket,
     );
 
     final login = await client.streamLogin();
@@ -201,6 +205,7 @@ Future<void> _isolateEntry(Map<String, dynamic> args) async {
         phase: StreamPhase.reconnecting,
         message: login.message,
         deviceVersion: auth.deviceVersion,
+        authTicket: auth.authTicket,
       );
       await client.closeStreamSocket();
       await Future<void>.delayed(const Duration(seconds: 2));
@@ -227,6 +232,7 @@ Future<void> _isolateEntry(Map<String, dynamic> args) async {
       width: login.width,
       height: login.height,
       deviceVersion: auth.deviceVersion,
+      authTicket: auth.authTicket,
     );
 
     bool notifiedStreaming = false;
@@ -254,6 +260,7 @@ Future<void> _isolateEntry(Map<String, dynamic> args) async {
               height: login.height,
               fps: currentFps,
               deviceVersion: auth.deviceVersion,
+              authTicket: auth.authTicket,
             );
           }
         }
@@ -269,6 +276,7 @@ Future<void> _isolateEntry(Map<String, dynamic> args) async {
             height: login.height,
             fps: frame.frameRate > 0 ? frame.frameRate : currentFps,
             deviceVersion: auth.deviceVersion,
+            authTicket: auth.authTicket,
           );
         }
       },

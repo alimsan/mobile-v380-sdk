@@ -10,6 +10,8 @@
 	<string>CCTV380 Local</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Aplikasi membutuhkan akses jaringan lokal untuk menemukan dan menampilkan stream kamera CCTV V380 di LAN.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Aplikasi membutuhkan akses mikrofon untuk fitur bicara dua arah ke kamera CCTV V380.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>

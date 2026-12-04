@@ -23,6 +23,7 @@ class CameraStreamController extends ChangeNotifier {
 
   StreamStatus _status = const StreamStatus();
   bool _muted = true;
+  bool _tempMuted = false;
   bool _videoRendered = false;
   String? _openedRtspUrl;
   bool _configured = false;
@@ -59,6 +60,8 @@ class CameraStreamController extends ChangeNotifier {
   bool get isHd => _config.hdQuality;
   bool get isVideoRendered => _videoRendered;
 
+  double get _effectiveVolume => (_muted || _tempMuted) ? 0.0 : 100.0;
+
   Future<void> _enqueuePlayerOp(Future<void> Function() action) {
     _playerOp = _playerOp.then((_) async {
       if (_disposed) return;
@@ -84,7 +87,7 @@ class CameraStreamController extends ChangeNotifier {
       await platform.setProperty('demuxer-lavf-analyzeduration', '1.5');
       await platform.setProperty('framedrop', 'decoder+vo');
     }
-    await player.setVolume(_muted ? 0.0 : 100.0);
+    await player.setVolume(_effectiveVolume);
   }
 
   void _startRenderWatchdog(String expectedUrl) {
@@ -175,7 +178,7 @@ class CameraStreamController extends ChangeNotifier {
       _startRenderWatchdog(url);
       await _enqueuePlayerOp(() async {
         await player.open(Media(url), play: true);
-        await player.setVolume(_muted ? 0.0 : 100.0);
+        await player.setVolume(_effectiveVolume);
       });
       return;
     }
@@ -210,7 +213,7 @@ class CameraStreamController extends ChangeNotifier {
           await _configureLowLatency();
           if (_disposed || _openedRtspUrl != url) return;
           await player.open(Media(url), play: true);
-          await player.setVolume(_muted ? 0.0 : 100.0);
+          await player.setVolume(_effectiveVolume);
         });
       } else if (nextStatus.phase == StreamPhase.reconnecting ||
           nextStatus.phase == StreamPhase.authenticating) {
@@ -252,7 +255,14 @@ class CameraStreamController extends ChangeNotifier {
 
   Future<void> toggleMute() async {
     _muted = !_muted;
-    await player.setVolume(_muted ? 0.0 : 100.0);
+    await player.setVolume(_effectiveVolume);
+    notifyListeners();
+  }
+
+  Future<void> setTemporaryMute(bool muted) async {
+    if (_tempMuted == muted) return;
+    _tempMuted = muted;
+    await player.setVolume(_effectiveVolume);
     notifyListeners();
   }
 

@@ -64,7 +64,7 @@ Beranda (`HomeScreen`) tidak menjalankan banyak live stream bersamaan untuk meng
   - Pan-Tilt (PTZ): atas, bawah, kiri, kanan, stop.
   - Lampu / IR: On, Off, Auto.
   - Mode Gambar: Color, B/W, Auto, Flip.
-- **Live View**: Toggle HD/SD, Mute/Unmute audio, reconnect manual, auto-reconnect saat app resume, dan simpan snapshot PNG ke direktori dokumen aplikasi (`snapshots/`).
+- **Live View**: Toggle HD/SD, Mute/Unmute audio, **bicara dua arah (intercom)** lewat mikrofon HP ke speaker CCTV (`cmd 377 -> 477`, audio 8 kHz IMA-ADPCM AES-128-ECB `cmd 180` + keep-alive `cmd 188`), reconnect manual, auto-reconnect saat app resume, dan simpan snapshot PNG ke direktori dokumen aplikasi (`snapshots/`).
 
 ---
 
@@ -78,6 +78,7 @@ lib/
 ├── controllers/
 │   ├── camera_list_controller.dart         # State daftar kamera & persistensi
 │   ├── camera_stream_controller.dart       # Bridge UI <-> isolate & libmpv Player
+│   ├── talkback_controller.dart            # Capture mikrofon 8 kHz PCM & sesi bicara
 │   └── thumbnail_manager.dart              # Antrean capture thumbnail headless
 ├── models/
 │   ├── camera_config.dart                  # Skema konfigurasi kamera
@@ -93,7 +94,8 @@ lib/
 │   ├── v380_crypto.dart                    # AES-128-ECB password & media decryptor
 │   ├── v380_discovery.dart                 # UDP LAN scanner (NVDEVSEARCH^100)
 │   ├── v380_nal_parser.dart                # Parser NAL H.264 / H.265
-│   └── v380_stream_isolate.dart            # Worker isolate (TCP client + RTSP bridge)
+│   ├── v380_stream_isolate.dart            # Worker isolate (TCP client + RTSP bridge)
+│   └── v380_talk_client.dart               # Klien protokol talkback (cmd 377/180/188)
 ├── screens/
 │   ├── camera_form_dialog.dart             # Form tambah/edit kamera
 │   ├── discovery_sheet.dart                # Bottom sheet scan kamera di LAN
@@ -115,15 +117,13 @@ lib/
 - **Flutter / Dart SDK**: `^3.12.2`
 - **Media Player**: `media_kit` (`^1.2.6`), `media_kit_video` (`^2.0.1`), `media_kit_libs_video` (`^1.0.7`)
 - **Cryptography**: `pointycastle` (`^4.0.0`)
+- **Microphone Stream**: `record` (`^7.2.0`)
 - **Storage**: `shared_preferences` (`^2.5.6`), `path_provider` (`^2.1.6`)
 
-### Permission Android (`AndroidManifest.xml`)
+### Permission Android & iOS
 
-- `INTERNET`
-- `ACCESS_NETWORK_STATE`
-- `ACCESS_WIFI_STATE`
-- `CHANGE_WIFI_MULTICAST_STATE`
-- `android:usesCleartextTraffic="true"` (dibutuhkan untuk stream lokal & loopback RTSP)
+- Android (`AndroidManifest.xml`): `INTERNET`, `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE`, `CHANGE_WIFI_MULTICAST_STATE`, `RECORD_AUDIO`, `MODIFY_AUDIO_SETTINGS`, serta `android:usesCleartextTraffic="true"` (untuk stream lokal & loopback RTSP)
+- iOS (`ios/Runner/Info.plist`): `NSLocalNetworkUsageDescription`, `NSMicrophoneUsageDescription`
 
 ---
 
