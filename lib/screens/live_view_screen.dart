@@ -7,16 +7,20 @@ import '../models/camera_config.dart';
 import '../models/frame_data.dart';
 import '../models/stream_status.dart';
 import '../protocol/v380_commands.dart';
+import '../services/thumbnail_service.dart';
+import '../widgets/live_preview_overlay.dart';
 import '../widgets/ptz_control_pad.dart';
 
 class LiveViewScreen extends StatefulWidget {
   final CameraConfig initialCamera;
+  final ThumbnailInfo? initialThumbnail;
   final Future<CameraConfig?> Function(CameraConfig current) onEditCamera;
   final Future<void> Function(Uint8List jpegBytes) onThumbnailCaptured;
 
   const LiveViewScreen({
     super.key,
     required this.initialCamera,
+    this.initialThumbnail,
     required this.onEditCamera,
     required this.onThumbnailCaptured,
   });
@@ -29,6 +33,7 @@ class _LiveViewScreenState extends State<LiveViewScreen>
     with WidgetsBindingObserver {
   late CameraStreamController _controller;
   final TalkbackController _talkback = TalkbackController();
+  Uint8List? _lastLiveFrameBytes;
   bool _landscapeMode = false;
   bool _takingSnapshot = false;
   bool _closing = false;
@@ -155,6 +160,30 @@ class _LiveViewScreenState extends State<LiveViewScreen>
     }
   }
 
+  Future<void> _captureLastLiveFrame() async {
+    if (!_controller.isVideoRendered) return;
+    try {
+      final bytes = await _controller
+          .captureJpegBytes()
+          .timeout(const Duration(milliseconds: 300), onTimeout: () => null);
+      if (bytes != null && bytes.isNotEmpty && mounted) {
+        setState(() => _lastLiveFrameBytes = bytes);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _handleManualReconnect() async {
+    await _captureLastLiveFrame();
+    if (!mounted) return;
+    await _controller.reconnect();
+  }
+
+  Future<void> _handleToggleQuality() async {
+    await _captureLastLiveFrame();
+    if (!mounted) return;
+    await _controller.toggleQuality();
+  }
+
   Future<void> _takeSnapshot() async {
     if (_takingSnapshot) return;
     setState(() => _takingSnapshot = true);
@@ -242,12 +271,12 @@ class _LiveViewScreenState extends State<LiveViewScreen>
                       IconButton(
                         tooltip: 'Sambung ulang',
                         icon: const Icon(Icons.refresh_rounded),
-                        onPressed: _controller.reconnect,
+                        onPressed: _handleManualReconnect,
                       ),
                       IconButton(
                         tooltip: 'Kualitas HD/SD',
                         onPressed:
-                            cfg.useCustomRtsp ? null : _controller.toggleQuality,
+                            cfg.useCustomRtsp ? null : _handleToggleQuality,
                         icon: Container(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 6,
@@ -295,50 +324,16 @@ class _LiveViewScreenState extends State<LiveViewScreen>
                             ),
                           ),
                         ),
-                        if (!isVideoLive)
-                          Container(
-                            color: Colors.black.withValues(alpha: 0.72),
-                            padding: const EdgeInsets.all(20),
-                            child: Center(
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  if (status.phase != StreamPhase.authError)
-                                    const CircularProgressIndicator()
-                                  else
-                                    const Icon(
-                                      Icons.lock_outline_rounded,
-                                      color: Color(0xFFF85149),
-                                      size: 36,
-                                    ),
-                                  const SizedBox(height: 12),
-                                  Text(
-                                    status.phase == StreamPhase.streaming
-                                        ? 'Memuat frame video...'
-                                        : (status.message.isEmpty
-                                            ? 'Menghubungkan...'
-                                            : status.message),
-                                    textAlign: TextAlign.center,
-                                  ),
-                                  const SizedBox(height: 12),
-                                  if (status.phase == StreamPhase.authError)
-                                    FilledButton.icon(
-                                      onPressed: _editCamera,
-                                      icon: const Icon(Icons.key_rounded),
-                                      label: const Text('Atur Password'),
-                                    )
-                                  else if (status.phase ==
-                                          StreamPhase.reconnecting ||
-                                      status.phase == StreamPhase.error)
-                                    OutlinedButton.icon(
-                                      onPressed: _controller.reconnect,
-                                      icon: const Icon(Icons.refresh_rounded),
-                                      label: const Text('Sambung Ulang'),
-                                    ),
-                                ],
-                              ),
-                            ),
-                          ),
+                        LivePreviewOverlay(
+                          isVideoLive: isVideoLive,
+                          status: status,
+                          thumbnailPath: widget.initialThumbnail?.filePath,
+                          thumbnailRevision:
+                              widget.initialThumbnail?.revision ?? 0,
+                          memoryPreviewBytes: _lastLiveFrameBytes,
+                          onEditCamera: _editCamera,
+                          onReconnect: _handleManualReconnect,
+                        ),
                         if (_talkback.isTalking)
                           Positioned(
                             top: 12,
@@ -367,6 +362,49 @@ class _LiveViewScreenState extends State<LiveViewScreen>
                                     style: TextStyle(
                                       color: Colors.white,
                                       fontSize: 11,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          )
+                        else if (isVideoLive)
+                          Positioned(
+                            top: 12,
+                            left: 12,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 9,
+                                vertical: 4,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.65),
+                                borderRadius: BorderRadius.circular(20),
+                                border: Border.all(
+                                  color: const Color(0xFF3FB950)
+                                      .withValues(alpha: 0.7),
+                                ),
+                              ),
+                              child: const Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  SizedBox(
+                                    width: 7,
+                                    height: 7,
+                                    child: DecoratedBox(
+                                      decoration: BoxDecoration(
+                                        color: Color(0xFF3FB950),
+                                        shape: BoxShape.circle,
+                                      ),
+                                    ),
+                                  ),
+                                  SizedBox(width: 6),
+                                  Text(
+                                    'LIVE',
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 10,
                                       fontWeight: FontWeight.w700,
                                     ),
                                   ),

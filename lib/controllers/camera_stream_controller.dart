@@ -25,6 +25,8 @@ class CameraStreamController extends ChangeNotifier {
   bool _muted = true;
   bool _tempMuted = false;
   bool _videoRendered = false;
+  bool _probingFirstFrame = false;
+  int _renderProbeToken = 0;
   String? _openedRtspUrl;
   bool _configured = false;
   bool _disposed = false;
@@ -80,11 +82,12 @@ class CameraStreamController extends ChangeNotifier {
     final platform = player.platform;
     if (platform is NativePlayer) {
       await platform.setProperty('profile', 'low-latency');
+      await platform.setProperty('vd-lavc-show-all', 'no');
       await platform.setProperty('cache', 'no');
       await platform.setProperty('untimed', 'yes');
       await platform.setProperty('demuxer-lavf-o', 'rtsp_transport=tcp');
-      await platform.setProperty('demuxer-lavf-probesize', '524288');
-      await platform.setProperty('demuxer-lavf-analyzeduration', '1.5');
+      await platform.setProperty('demuxer-lavf-probesize', '131072');
+      await platform.setProperty('demuxer-lavf-analyzeduration', '0.5');
       await platform.setProperty('framedrop', 'decoder+vo');
     }
     await player.setVolume(_effectiveVolume);
@@ -92,7 +95,7 @@ class CameraStreamController extends ChangeNotifier {
 
   void _startRenderWatchdog(String expectedUrl) {
     _renderWatchdog?.cancel();
-    _renderWatchdog = Timer(const Duration(seconds: 10), () {
+    _renderWatchdog = Timer(const Duration(seconds: 15), () {
       if (_disposed) return;
       if (!_videoRendered &&
           _openedRtspUrl == expectedUrl &&
@@ -101,6 +104,120 @@ class CameraStreamController extends ChangeNotifier {
         reconnect();
       }
     });
+  }
+
+  Future<void> _waitForFirstRenderedFrame(String? expectedUrl) async {
+    if (_disposed || _videoRendered || _probingFirstFrame) return;
+    final token = ++_renderProbeToken;
+    _probingFirstFrame = true;
+
+    bool isStale() =>
+        _disposed ||
+        _videoRendered ||
+        token != _renderProbeToken ||
+        (expectedUrl != null && _openedRtspUrl != expectedUrl);
+
+    try {
+      final platform = player.platform;
+      if (platform is! NativePlayer) {
+        _videoRendered = true;
+        _renderWatchdog?.cancel();
+        notifyListeners();
+        return;
+      }
+
+      int consecutiveVoConfigured = 0;
+      bool gatedForPostSurfaceIdr = false;
+      int gatedKeyframeSeq = 0;
+      final useCleanIdrGate = !_config.useCustomRtsp && _isolate != null;
+
+      for (int attempt = 0; attempt < 55; attempt++) {
+        if (isStale()) return;
+
+        final rect = videoController.rect.value;
+        final surfaceReady = rect != null && rect.width > 1.0 && rect.height > 1.0;
+
+        String currentVo = '';
+        String voConfigured = '';
+        int frameNum = 0;
+        try {
+          currentVo = (await platform.getProperty(
+            'current-vo',
+            waitForInitialization: false,
+          ))
+              .trim();
+          voConfigured = (await platform.getProperty(
+            'vo-configured',
+            waitForInitialization: false,
+          ))
+              .trim();
+          final frameStr = await platform.getProperty(
+            'estimated-frame-number',
+            waitForInitialization: false,
+          );
+          frameNum = int.tryParse(frameStr.trim()) ?? 0;
+        } catch (_) {}
+
+        final voAttached =
+            surfaceReady && currentVo.isNotEmpty && currentVo != 'null';
+        final voReady = voAttached && voConfigured == 'yes';
+        if (voReady) {
+          consecutiveVoConfigured++;
+        } else {
+          consecutiveVoConfigured = 0;
+        }
+
+        if (useCleanIdrGate) {
+          if (voAttached && !gatedForPostSurfaceIdr) {
+            await Future<void>.delayed(const Duration(milliseconds: 150));
+            if (isStale()) return;
+            gatedForPostSurfaceIdr = true;
+            gatedKeyframeSeq = _status.keyframeSeq;
+            _isolate?.gateForFreshKeyframe();
+            debugPrint(
+              '[MPV][${_config.name}] surface attached (vo=$currentVo), waiting for clean IDR > seq=$gatedKeyframeSeq',
+            );
+          }
+
+          final gotCleanIdr = gatedForPostSurfaceIdr &&
+              _status.keyframeSeq > gatedKeyframeSeq &&
+              voReady;
+          final fallbackReady = attempt >= 48 && voReady;
+          if (gotCleanIdr || fallbackReady) {
+            if (gotCleanIdr) {
+              await Future<void>.delayed(const Duration(milliseconds: 220));
+              if (isStale()) return;
+            }
+            debugPrint(
+              '[MPV][${_config.name}] first clean frame ready (vo=$currentVo, keySeq=${_status.keyframeSeq}, frame=$frameNum)',
+            );
+            _videoRendered = true;
+            _renderWatchdog?.cancel();
+            notifyListeners();
+            return;
+          }
+        } else {
+          final isFrameReady =
+              (voReady && (frameNum > 0 || consecutiveVoConfigured >= 2)) ||
+                  (attempt >= 38 && surfaceReady);
+          if (isFrameReady) {
+            debugPrint(
+              '[MPV][${_config.name}] first frame ready (vo=$currentVo, frame=$frameNum)',
+            );
+            _videoRendered = true;
+            _renderWatchdog?.cancel();
+            notifyListeners();
+            return;
+          }
+        }
+
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+      }
+    } finally {
+      if (token == _renderProbeToken) {
+        _probingFirstFrame = false;
+      }
+    }
   }
 
   void _listenPlayerEvents() {
@@ -148,10 +265,8 @@ class CameraStreamController extends ChangeNotifier {
       final h = p.dh ?? 0;
       if (w > 0 && h > 0) {
         debugPrint('[MPV][${_config.name}] video: ${w}x$h');
-        if (!_videoRendered) {
-          _videoRendered = true;
-          _renderWatchdog?.cancel();
-          notifyListeners();
+        if (!_videoRendered && !_probingFirstFrame) {
+          _waitForFirstRenderedFrame(_openedRtspUrl);
         }
       }
     });
@@ -162,6 +277,8 @@ class CameraStreamController extends ChangeNotifier {
     await stop();
     _openedRtspUrl = null;
     _videoRendered = false;
+    _renderProbeToken++;
+    _probingFirstFrame = false;
 
     await _enqueuePlayerOp(_configureLowLatency);
     if (_disposed) return;
@@ -220,6 +337,8 @@ class CameraStreamController extends ChangeNotifier {
         final hadOpened = _openedRtspUrl != null;
         _openedRtspUrl = null;
         _videoRendered = false;
+        _renderProbeToken++;
+        _probingFirstFrame = false;
         _renderWatchdog?.cancel();
         notifyListeners();
         if (hadOpened) {
@@ -270,6 +389,8 @@ class CameraStreamController extends ChangeNotifier {
     _config = _config.copyWith(hdQuality: !_config.hdQuality);
     _openedRtspUrl = null;
     _videoRendered = false;
+    _renderProbeToken++;
+    _probingFirstFrame = false;
     _renderWatchdog?.cancel();
     await _enqueuePlayerOp(() async {
       await player.stop();
@@ -302,6 +423,8 @@ class CameraStreamController extends ChangeNotifier {
   Future<void> stop() async {
     _renderWatchdog?.cancel();
     _renderWatchdog = null;
+    _renderProbeToken++;
+    _probingFirstFrame = false;
     _openedRtspUrl = null;
     _videoRendered = false;
     await _statusSub?.cancel();
@@ -318,6 +441,8 @@ class CameraStreamController extends ChangeNotifier {
     _disposed = true;
     _renderWatchdog?.cancel();
     _renderWatchdog = null;
+    _renderProbeToken++;
+    _probingFirstFrame = false;
     _statusSub?.cancel();
     _errorSub?.cancel();
     _playingSub?.cancel();

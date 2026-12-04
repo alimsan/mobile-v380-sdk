@@ -20,6 +20,7 @@ class LocalRtspServer {
   int _width = 0;
   int _height = 0;
   int _streamGeneration = 1;
+  int _keyframeSeq = 0;
 
   void setDimensions(int width, int height) {
     if (width > 0 && height > 0) {
@@ -29,6 +30,7 @@ class LocalRtspServer {
   }
 
   int get port => _port;
+  int get keyframeSeq => _keyframeSeq;
   String get rtspUrl => 'rtsp://127.0.0.1:$_port/live/$_streamGeneration';
   VideoCodec get codec => _codec;
   bool get isReady =>
@@ -51,6 +53,14 @@ class LocalRtspServer {
     _cachedSps = null;
     _cachedPps = null;
     _lastKeyframe = null;
+    _keyframeSeq = 0;
+  }
+
+  int gateSessionsForNextKeyframe() {
+    for (final s in _sessions.toList()) {
+      s.gateForNextKeyframe();
+    }
+    return _keyframeSeq;
   }
 
   Future<int> start() async {
@@ -82,12 +92,14 @@ class LocalRtspServer {
     final activeCodec =
         frame.codec != VideoCodec.unknown ? frame.codec : _codec;
     _cacheParamSets(frame.payload, activeCodec);
-    if (frame.isKeyframe) {
+    final isIdr = V380NalParser.hasIdrSlice(frame.payload, activeCodec);
+    if (isIdr) {
       _lastKeyframe = frame;
+      _keyframeSeq++;
     }
 
     for (final s in _sessions.toList()) {
-      s.pushVideo(frame, activeCodec);
+      s.pushVideo(frame, activeCodec, isIdr: isIdr);
     }
   }
 
@@ -194,6 +206,7 @@ class _RtspSession {
 
   bool _alive = true;
   bool _playing = false;
+  bool _waitingForKeyframe = true;
   int _videoCh = 0;
   int _audioCh = 2;
   int _videoSeq = 0;
@@ -206,6 +219,10 @@ class _RtspSession {
   StreamSubscription<Uint8List>? _sub;
 
   _RtspSession(this._socket, this._server);
+
+  void gateForNextKeyframe() {
+    _waitingForKeyframe = true;
+  }
 
   void start() {
     _sub = _socket.listen(
@@ -291,7 +308,7 @@ class _RtspSession {
         _playing = true;
         final cached = _server._lastKeyframe;
         if (cached != null) {
-          pushVideo(cached, _server.codec);
+          pushVideo(cached, _server.codec, isIdr: true);
         }
       case 'GET_PARAMETER':
       case 'PAUSE':
@@ -324,8 +341,16 @@ class _RtspSession {
     }
   }
 
-  void pushVideo(FrameData frame, VideoCodec activeCodec) {
+  void pushVideo(
+    FrameData frame,
+    VideoCodec activeCodec, {
+    required bool isIdr,
+  }) {
     if (!_playing || !_alive) return;
+    if (_waitingForKeyframe) {
+      if (!isIdr) return;
+      _waitingForKeyframe = false;
+    }
 
     final int rts;
     if (frame.timestamp > 0) {
@@ -339,11 +364,29 @@ class _RtspSession {
         ? (frame.codec == VideoCodec.unknown ? VideoCodec.h264 : frame.codec)
         : activeCodec;
 
+    final nalPayloads = <Uint8List>[];
+    if (isIdr && !V380NalParser.hasParameterSets(frame.payload, codec)) {
+      if (codec == VideoCodec.h265 && _server._cachedVps != null) {
+        nalPayloads.add(_server._cachedVps!);
+      }
+      if (_server._cachedSps != null) {
+        nalPayloads.add(_server._cachedSps!);
+      }
+      if (_server._cachedPps != null) {
+        nalPayloads.add(_server._cachedPps!);
+      }
+    }
+    for (final nalUnit in V380NalParser.parseNals(frame.payload, codec)) {
+      if (nalUnit.bytes.isNotEmpty) {
+        nalPayloads.add(nalUnit.bytes);
+      }
+    }
+    if (nalPayloads.isEmpty) return;
+
     const mtu = 1400;
-    final nals = V380NalParser.parseNals(frame.payload, codec);
-    for (final nalUnit in nals) {
-      final nal = nalUnit.bytes;
-      if (nal.isEmpty) continue;
+    for (int i = 0; i < nalPayloads.length; i++) {
+      final nal = nalPayloads[i];
+      final isLastNal = i == nalPayloads.length - 1;
       if (nal.length <= mtu) {
         _sendRtp(
           channel: _videoCh,
@@ -354,18 +397,23 @@ class _RtspSession {
           payload: nal,
           offset: 0,
           length: nal.length,
-          marker: true,
+          marker: isLastNal,
         );
         _videoSeq = (_videoSeq + 1) & 0xFFFF;
       } else if (codec == VideoCodec.h265) {
-        _sendH265Fragmented(nal, rts, mtu);
+        _sendH265Fragmented(nal, rts, mtu, isLastNal: isLastNal);
       } else {
-        _sendH264Fragmented(nal, rts, mtu);
+        _sendH264Fragmented(nal, rts, mtu, isLastNal: isLastNal);
       }
     }
   }
 
-  void _sendH264Fragmented(Uint8List nal, int rts, int mtu) {
+  void _sendH264Fragmented(
+    Uint8List nal,
+    int rts,
+    int mtu, {
+    required bool isLastNal,
+  }) {
     final nalHdr = nal[0];
     final fuInd = (nalHdr & 0xE0) | 28;
     int offset = 1;
@@ -394,7 +442,7 @@ class _RtspSession {
         payload: frag,
         offset: 0,
         length: frag.length,
-        marker: last,
+        marker: isLastNal && last,
       );
       _videoSeq = (_videoSeq + 1) & 0xFFFF;
       offset += chunk;
@@ -402,7 +450,12 @@ class _RtspSession {
     }
   }
 
-  void _sendH265Fragmented(Uint8List nal, int rts, int mtu) {
+  void _sendH265Fragmented(
+    Uint8List nal,
+    int rts,
+    int mtu, {
+    required bool isLastNal,
+  }) {
     if (nal.length < 3) return;
     final b0 = nal[0];
     final b1 = nal[1];
@@ -436,7 +489,7 @@ class _RtspSession {
         payload: frag,
         offset: 0,
         length: frag.length,
-        marker: last,
+        marker: isLastNal && last,
       );
       _videoSeq = (_videoSeq + 1) & 0xFFFF;
       offset += chunk;

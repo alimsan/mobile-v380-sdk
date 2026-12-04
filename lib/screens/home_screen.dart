@@ -98,6 +98,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       MaterialPageRoute<void>(
         builder: (_) => LiveViewScreen(
           initialCamera: cam,
+          initialThumbnail: _thumbnailManager.stateFor(cam.id).info,
           onEditCamera: (current) => _openForm(current),
           onThumbnailCaptured: (jpegBytes) =>
               _thumbnailManager.saveExternalThumbnail(cam.id, jpegBytes),

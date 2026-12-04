@@ -71,7 +71,103 @@ void main() {
 
       server.resetForReconnect();
       expect(server.isReady, isFalse);
+      expect(server.keyframeSeq, 0);
       expect(server.rtspUrl, 'rtsp://127.0.0.1:$port/live/2');
+
+      await server.dispose();
+    });
+
+    test('hasIdrSlice and hasParameterSets distinguish IDR from P-frames and parameter-only NALs', () {
+      final h264SpsOnly = Uint8List.fromList([
+        0x00, 0x00, 0x00, 0x01, 0x67, 0x4D, 0x00, 0x1F,
+        0x00, 0x00, 0x00, 0x01, 0x68, 0xEE, 0x3C, 0x80,
+      ]);
+      final h264PFrame = Uint8List.fromList([
+        0x00, 0x00, 0x00, 0x01, 0x41, 0x9A, 0x22, 0x11,
+      ]);
+      final h264Idr = Uint8List.fromList([
+        0x00, 0x00, 0x00, 0x01, 0x67, 0x4D, 0x00, 0x1F,
+        0x00, 0x00, 0x00, 0x01, 0x68, 0xEE, 0x3C, 0x80,
+        0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x21,
+      ]);
+
+      expect(V380NalParser.hasIdrSlice(h264SpsOnly, VideoCodec.h264), isFalse);
+      expect(V380NalParser.hasIdrSlice(h264PFrame, VideoCodec.h264), isFalse);
+      expect(V380NalParser.hasIdrSlice(h264Idr, VideoCodec.h264), isTrue);
+      expect(V380NalParser.hasParameterSets(h264SpsOnly, VideoCodec.h264), isTrue);
+      expect(V380NalParser.hasParameterSets(h264PFrame, VideoCodec.h264), isFalse);
+
+      final h265VpsSpsPps = Uint8List.fromList([
+        0x00, 0x00, 0x00, 0x01, 0x40, 0x01, 0x0C, 0x01,
+        0x00, 0x00, 0x00, 0x01, 0x42, 0x01, 0x01, 0x01,
+        0x00, 0x00, 0x00, 0x01, 0x44, 0x01, 0xC1, 0x73,
+      ]);
+      final h265IdrW = Uint8List.fromList([
+        0x00, 0x00, 0x00, 0x01, 0x26, 0x01, 0xAF, 0x09, // type 19
+      ]);
+      final h265IdrN = Uint8List.fromList([
+        0x00, 0x00, 0x00, 0x01, 0x28, 0x01, 0xAF, 0x09, // type 20
+      ]);
+
+      expect(V380NalParser.hasIdrSlice(h265VpsSpsPps, VideoCodec.h265), isFalse);
+      expect(V380NalParser.hasParameterSets(h265VpsSpsPps, VideoCodec.h265), isTrue);
+      expect(V380NalParser.hasIdrSlice(h265IdrW, VideoCodec.h265), isTrue);
+      expect(V380NalParser.hasIdrSlice(h265IdrN, VideoCodec.h265), isTrue);
+    });
+
+    test('LocalRtspServer increments keyframeSeq only on true IDR frames and gateSessionsForNextKeyframe returns seq', () async {
+      final server = LocalRtspServer();
+      await server.start();
+
+      // Parameter-sets-only packet: does not increment keyframeSeq
+      server.pushVideo(
+        FrameData(
+          rawType: 0x00,
+          frameId: 1,
+          frameType: 0,
+          frameRate: 15,
+          timestamp: 1000,
+          codec: VideoCodec.h264,
+          payload: Uint8List.fromList([
+            0x00, 0x00, 0x00, 0x01, 0x67, 0x4D, 0x00, 0x1F,
+            0x00, 0x00, 0x00, 0x01, 0x68, 0xEE, 0x3C, 0x80,
+          ]),
+        ),
+      );
+      expect(server.keyframeSeq, 0);
+
+      // P-frame: does not increment keyframeSeq
+      server.pushVideo(
+        FrameData(
+          rawType: 0x01,
+          frameId: 2,
+          frameType: 1,
+          frameRate: 15,
+          timestamp: 1066,
+          codec: VideoCodec.h264,
+          payload: Uint8List.fromList([
+            0x00, 0x00, 0x00, 0x01, 0x41, 0x9A, 0x22, 0x11,
+          ]),
+        ),
+      );
+      expect(server.keyframeSeq, 0);
+
+      // True IDR frame: increments keyframeSeq to 1
+      server.pushVideo(
+        FrameData(
+          rawType: 0x00,
+          frameId: 3,
+          frameType: 0,
+          frameRate: 15,
+          timestamp: 1133,
+          codec: VideoCodec.h264,
+          payload: Uint8List.fromList([
+            0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x21,
+          ]),
+        ),
+      );
+      expect(server.keyframeSeq, 1);
+      expect(server.gateSessionsForNextKeyframe(), 1);
 
       await server.dispose();
     });

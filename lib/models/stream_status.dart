@@ -21,6 +21,7 @@ class StreamStatus {
   final int fps;
   final int deviceVersion;
   final int authTicket;
+  final int keyframeSeq;
 
   const StreamStatus({
     this.phase = StreamPhase.idle,
@@ -32,6 +33,7 @@ class StreamStatus {
     this.fps = 0,
     this.deviceVersion = 0,
     this.authTicket = 0,
+    this.keyframeSeq = 0,
   });
 
   StreamStatus copyWith({
@@ -44,6 +46,7 @@ class StreamStatus {
     int? fps,
     int? deviceVersion,
     int? authTicket,
+    int? keyframeSeq,
   }) {
     return StreamStatus(
       phase: phase ?? this.phase,
@@ -55,6 +58,7 @@ class StreamStatus {
       fps: fps ?? this.fps,
       deviceVersion: deviceVersion ?? this.deviceVersion,
       authTicket: authTicket ?? this.authTicket,
+      keyframeSeq: keyframeSeq ?? this.keyframeSeq,
     );
   }
 }

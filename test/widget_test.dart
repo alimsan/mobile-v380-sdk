@@ -1,8 +1,11 @@
+import 'dart:typed_data';
 import 'package:cctv380_pro/config/env_config.dart';
 import 'package:cctv380_pro/models/camera_config.dart';
+import 'package:cctv380_pro/models/stream_status.dart';
 import 'package:cctv380_pro/protocol/v380_discovery.dart';
 import 'package:cctv380_pro/screens/camera_form_dialog.dart';
 import 'package:cctv380_pro/screens/home_screen.dart';
+import 'package:cctv380_pro/widgets/live_preview_overlay.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -146,17 +149,20 @@ export CCTV_1_PORT=8800
     );
 
     await tester.tap(find.text('Buka Form'));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
 
     // Tap Hapus -> must show confirmation dialog and NOT delete yet
     await tester.tap(find.text('Hapus'));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
     expect(find.text('Hapus Kamera?'), findsOneWidget);
     expect(deleteCount, 0);
 
     // Cancel confirmation -> dialog closes, still not deleted
     await tester.tap(find.text('Batal').last);
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
     expect(find.text('Hapus Kamera?'), findsNothing);
     expect(deleteCount, 0);
 
@@ -168,18 +174,22 @@ export CCTV_1_PORT=8800
     await tester.ensureVisible(thumbField);
     await tester.enterText(thumbField, '11');
     await tester.tap(find.text('Simpan'));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
 
     expect(saved, isNotNull);
     expect(saved!.thumbnailCaptureSeconds, 11);
 
     // Re-open form and confirm deletion
     await tester.tap(find.text('Buka Form'));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
     await tester.tap(find.text('Hapus'));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
     await tester.tap(find.text('Hapus').last);
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
 
     expect(deleteCount, 1);
   });
@@ -196,7 +206,8 @@ export CCTV_1_PORT=8800
         home: HomeScreen(),
       ),
     );
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
 
     expect(tester.takeException(), isNull);
     expect(find.text('CCTV380 Local'), findsOneWidget);
@@ -229,5 +240,101 @@ export CCTV_1_PORT=8800
       ),
       findsOneWidget,
     );
+  });
+
+  testWidgets('LivePreviewOverlay shows preview while loading and fades out when live', (tester) async {
+    // Minimal valid 1x1 transparent PNG.
+    final samplePng = Uint8List.fromList([
+      0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+      0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+      0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00,
+      0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+      0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+      0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ]);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: LivePreviewOverlay(
+            isVideoLive: false,
+            status: const StreamStatus(phase: StreamPhase.streaming),
+            memoryPreviewBytes: samplePng,
+            onEditCamera: () {},
+            onReconnect: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.byType(Image), findsOneWidget);
+    expect(find.text('PREVIEW • MEMUAT LIVE'), findsOneWidget);
+    expect(find.text('Menyiapkan tampilan live...'), findsOneWidget);
+
+    final opacityBefore =
+        tester.widget<AnimatedOpacity>(find.byType(AnimatedOpacity));
+    expect(opacityBefore.opacity, 1.0);
+
+    final ignoreBefore = tester.widget<IgnorePointer>(
+      find.ancestor(
+        of: find.byType(AnimatedOpacity),
+        matching: find.byType(IgnorePointer),
+      ).first,
+    );
+    expect(ignoreBefore.ignoring, isFalse);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: LivePreviewOverlay(
+            isVideoLive: true,
+            status: const StreamStatus(phase: StreamPhase.streaming),
+            memoryPreviewBytes: samplePng,
+            onEditCamera: () {},
+            onReconnect: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+
+    final opacityAfter =
+        tester.widget<AnimatedOpacity>(find.byType(AnimatedOpacity));
+    expect(opacityAfter.opacity, 0.0);
+
+    final ignoreAfter = tester.widget<IgnorePointer>(
+      find.ancestor(
+        of: find.byType(AnimatedOpacity),
+        matching: find.byType(IgnorePointer),
+      ).first,
+    );
+    expect(ignoreAfter.ignoring, isTrue);
+  });
+
+  testWidgets('LivePreviewOverlay shows Atur Password button on authError', (tester) async {
+    bool editTapped = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: LivePreviewOverlay(
+            isVideoLive: false,
+            status: const StreamStatus(
+              phase: StreamPhase.authError,
+              message: 'Password kamera salah',
+            ),
+            onEditCamera: () => editTapped = true,
+            onReconnect: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('Password kamera salah'), findsOneWidget);
+    expect(find.text('Atur Password'), findsOneWidget);
+    await tester.tap(find.text('Atur Password'));
+    expect(editTapped, isTrue);
   });
 }

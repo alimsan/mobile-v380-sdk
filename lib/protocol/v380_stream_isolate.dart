@@ -38,6 +38,7 @@ class V380StreamIsolate {
           fps: msg['fps'] as int? ?? 0,
           deviceVersion: msg['deviceVersion'] as int? ?? 0,
           authTicket: msg['authTicket'] as int? ?? 0,
+          keyframeSeq: msg['keyframeSeq'] as int? ?? 0,
         );
         if (!_statusController.isClosed) {
           _statusController.add(status);
@@ -76,6 +77,10 @@ class V380StreamIsolate {
 
   void triggerReconnect() {
     _commandPort?.send(<String, dynamic>{'type': 'reconnect'});
+  }
+
+  void gateForFreshKeyframe() {
+    _commandPort?.send(<String, dynamic>{'type': 'gate_keyframe'});
   }
 
   Future<void> stop() async {
@@ -123,6 +128,7 @@ Future<void> _isolateEntry(Map<String, dynamic> args) async {
     int fps = 0,
     int deviceVersion = 0,
     int authTicket = 0,
+    int keyframeSeq = 0,
   }) {
     replyPort.send(<String, dynamic>{
       'phase': phase.index,
@@ -134,6 +140,7 @@ Future<void> _isolateEntry(Map<String, dynamic> args) async {
       'fps': fps,
       'deviceVersion': deviceVersion,
       'authTicket': authTicket,
+      'keyframeSeq': keyframeSeq,
     });
   }
 
@@ -153,6 +160,8 @@ Future<void> _isolateEntry(Map<String, dynamic> args) async {
       await activeClient?.closeStreamSocket();
     } else if (type == 'reconnect') {
       await activeClient?.closeStreamSocket();
+    } else if (type == 'gate_keyframe') {
+      rtspServer.gateSessionsForNextKeyframe();
     }
   });
 
@@ -239,6 +248,7 @@ Future<void> _isolateEntry(Map<String, dynamic> args) async {
     int frameCountInWindow = 0;
     DateTime lastFpsUpdate = DateTime.now();
     int currentFps = 0;
+    int lastEmittedKeyframeSeq = 0;
 
     await client.receiveLoop(
       onVideoFrame: (frame) {
@@ -246,11 +256,13 @@ Future<void> _isolateEntry(Map<String, dynamic> args) async {
         frameCountInWindow++;
         final now = DateTime.now();
         final elapsedMs = now.difference(lastFpsUpdate).inMilliseconds;
+        bool emittedThisFrame = false;
         if (elapsedMs >= 1000) {
           currentFps = (frameCountInWindow * 1000 / elapsedMs).round();
           frameCountInWindow = 0;
           lastFpsUpdate = now;
           if (notifiedStreaming) {
+            lastEmittedKeyframeSeq = rtspServer.keyframeSeq;
             emitStatus(
               phase: StreamPhase.streaming,
               message: 'Live',
@@ -261,12 +273,15 @@ Future<void> _isolateEntry(Map<String, dynamic> args) async {
               fps: currentFps,
               deviceVersion: auth.deviceVersion,
               authTicket: auth.authTicket,
+              keyframeSeq: lastEmittedKeyframeSeq,
             );
+            emittedThisFrame = true;
           }
         }
 
         if (!notifiedStreaming && rtspServer.isReady) {
           notifiedStreaming = true;
+          lastEmittedKeyframeSeq = rtspServer.keyframeSeq;
           emitStatus(
             phase: StreamPhase.streaming,
             message: 'Live',
@@ -277,6 +292,23 @@ Future<void> _isolateEntry(Map<String, dynamic> args) async {
             fps: frame.frameRate > 0 ? frame.frameRate : currentFps,
             deviceVersion: auth.deviceVersion,
             authTicket: auth.authTicket,
+            keyframeSeq: lastEmittedKeyframeSeq,
+          );
+        } else if (notifiedStreaming &&
+            !emittedThisFrame &&
+            rtspServer.keyframeSeq > lastEmittedKeyframeSeq) {
+          lastEmittedKeyframeSeq = rtspServer.keyframeSeq;
+          emitStatus(
+            phase: StreamPhase.streaming,
+            message: 'Live',
+            rtspUrl: rtspServer.rtspUrl,
+            codec: rtspServer.codec,
+            width: login.width,
+            height: login.height,
+            fps: currentFps,
+            deviceVersion: auth.deviceVersion,
+            authTicket: auth.authTicket,
+            keyframeSeq: lastEmittedKeyframeSeq,
           );
         }
       },

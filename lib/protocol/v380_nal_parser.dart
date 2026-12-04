@@ -297,4 +297,43 @@ class V380NalParser {
     }
     return frameType == 0;
   }
+
+  static bool hasIdrSlice(Uint8List payload, VideoCodec codec) {
+    final nals = parseNals(payload, codec);
+    for (final nal in nals) {
+      if (codec == VideoCodec.h265) {
+        if (nal.nalType == 19 || nal.nalType == 20 || nal.nalType == 21) {
+          return true;
+        }
+      } else {
+        if (nal.nalType == 5) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  static bool hasParameterSets(Uint8List payload, VideoCodec codec) {
+    final nals = parseNals(payload, codec);
+    if (codec == VideoCodec.h265) {
+      bool hasVps = false;
+      bool hasSps = false;
+      bool hasPps = false;
+      for (final nal in nals) {
+        if (nal.nalType == 32) hasVps = true;
+        if (nal.nalType == 33) hasSps = true;
+        if (nal.nalType == 34) hasPps = true;
+      }
+      return hasVps && hasSps && hasPps;
+    } else {
+      bool hasSps = false;
+      bool hasPps = false;
+      for (final nal in nals) {
+        if (nal.nalType == 7) hasSps = true;
+        if (nal.nalType == 8) hasPps = true;
+      }
+      return hasSps && hasPps;
+    }
+  }
 }
