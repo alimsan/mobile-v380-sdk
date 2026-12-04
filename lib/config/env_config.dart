@@ -1,6 +1,12 @@
+import 'package:flutter/services.dart' show rootBundle;
 import '../models/camera_config.dart';
 
 class EnvConfig {
+  static Map<String, String> _runtimeEnv = {};
+
+  static const String _compileTimeGlobalThumbSec =
+      String.fromEnvironment('CCTV_THUMBNAIL_SECONDS');
+
   static const List<_EnvSlot> _compileTimeSlots = [
     _EnvSlot(
       index: 1,
@@ -13,6 +19,7 @@ class EnvConfig {
       username: String.fromEnvironment('CCTV_1_USERNAME'),
       password: String.fromEnvironment('CCTV_1_PASSWORD'),
       hd: String.fromEnvironment('CCTV_1_HD'),
+      thumbnailSeconds: String.fromEnvironment('CCTV_1_THUMBNAIL_SECONDS'),
     ),
     _EnvSlot(
       index: 2,
@@ -25,6 +32,7 @@ class EnvConfig {
       username: String.fromEnvironment('CCTV_2_USERNAME'),
       password: String.fromEnvironment('CCTV_2_PASSWORD'),
       hd: String.fromEnvironment('CCTV_2_HD'),
+      thumbnailSeconds: String.fromEnvironment('CCTV_2_THUMBNAIL_SECONDS'),
     ),
     _EnvSlot(
       index: 3,
@@ -37,6 +45,7 @@ class EnvConfig {
       username: String.fromEnvironment('CCTV_3_USERNAME'),
       password: String.fromEnvironment('CCTV_3_PASSWORD'),
       hd: String.fromEnvironment('CCTV_3_HD'),
+      thumbnailSeconds: String.fromEnvironment('CCTV_3_THUMBNAIL_SECONDS'),
     ),
     _EnvSlot(
       index: 4,
@@ -49,16 +58,76 @@ class EnvConfig {
       username: String.fromEnvironment('CCTV_4_USERNAME'),
       password: String.fromEnvironment('CCTV_4_PASSWORD'),
       hd: String.fromEnvironment('CCTV_4_HD'),
+      thumbnailSeconds: String.fromEnvironment('CCTV_4_THUMBNAIL_SECONDS'),
     ),
   ];
 
-  static List<CameraConfig> defaultCameras() {
-    final result = <CameraConfig>[];
-    for (final slot in _compileTimeSlots) {
-      final cam = _buildCamera(slot);
-      if (cam != null) result.add(cam);
+  static Future<void> load({String assetPath = '.env'}) async {
+    try {
+      final raw = await rootBundle.loadString(assetPath);
+      _runtimeEnv = parseDotEnv(raw);
+    } catch (_) {
+      _runtimeEnv = {};
     }
-    return result;
+  }
+
+  static Map<String, String> parseDotEnv(String content) {
+    final map = <String, String>{};
+    for (final rawLine in content.split(RegExp(r'\r?\n'))) {
+      var line = rawLine.trim();
+      if (line.isEmpty || line.startsWith('#')) continue;
+      if (line.startsWith('export ')) {
+        line = line.substring(7).trim();
+      }
+      final eqIdx = line.indexOf('=');
+      if (eqIdx <= 0) continue;
+
+      final key = line.substring(0, eqIdx).trim();
+      var value = line.substring(eqIdx + 1).trim();
+
+      if (value.isNotEmpty && (value.startsWith('"') || value.startsWith("'"))) {
+        final quote = value[0];
+        final closeIdx = value.indexOf(quote, 1);
+        if (closeIdx > 0) {
+          value = value.substring(1, closeIdx);
+        }
+      } else {
+        final commentIdx = value.indexOf(' #');
+        if (commentIdx >= 0) {
+          value = value.substring(0, commentIdx).trim();
+        }
+      }
+
+      if (key.isNotEmpty) {
+        map[key] = value;
+      }
+    }
+    return map;
+  }
+
+  static List<CameraConfig> defaultCameras() {
+    final merged = <String, String>{..._runtimeEnv};
+    if (_compileTimeGlobalThumbSec.isNotEmpty) {
+      merged['CCTV_THUMBNAIL_SECONDS'] = _compileTimeGlobalThumbSec;
+    }
+    for (final slot in _compileTimeSlots) {
+      final prefix = 'CCTV_${slot.index}_';
+      void putIfSet(String suffix, String value) {
+        if (value.isNotEmpty) merged['$prefix$suffix'] = value;
+      }
+
+      putIfSet('ID', slot.id);
+      putIfSet('NAME', slot.name);
+      putIfSet('IP', slot.ip);
+      putIfSet('PORT', slot.port);
+      putIfSet('DEVICE_ID', slot.deviceId);
+      putIfSet('MAC', slot.mac);
+      putIfSet('USERNAME', slot.username);
+      putIfSet('PASSWORD', slot.password);
+      putIfSet('HD', slot.hd);
+      putIfSet('THUMBNAIL_SECONDS', slot.thumbnailSeconds);
+    }
+    return camerasFromMap(merged);
   }
 
   static List<CameraConfig> camerasFromMap(Map<String, String> env) {
@@ -77,6 +146,10 @@ class EnvConfig {
           username: env['${prefix}USERNAME'] ?? '',
           password: env['${prefix}PASSWORD'] ?? '',
           hd: env['${prefix}HD'] ?? '',
+          thumbnailSeconds:
+              env['${prefix}THUMBNAIL_SECONDS'] ??
+                  env['CCTV_THUMBNAIL_SECONDS'] ??
+                  '',
         ),
       );
       if (cam != null) result.add(cam);
@@ -99,6 +172,12 @@ class EnvConfig {
         slot.username.trim().isNotEmpty ? slot.username.trim() : 'admin';
     final hdRaw = slot.hd.trim().toLowerCase();
     final hdQuality = hdRaw.isEmpty ? true : (hdRaw != 'false' && hdRaw != '0');
+    final rawThumbSec = int.tryParse(slot.thumbnailSeconds.trim());
+    final thumbSeconds =
+        (rawThumbSec ?? CameraConfig.defaultThumbnailCaptureSeconds).clamp(
+      CameraConfig.minThumbnailCaptureSeconds,
+      CameraConfig.maxThumbnailCaptureSeconds,
+    );
 
     return CameraConfig(
       id: id,
@@ -110,6 +189,7 @@ class EnvConfig {
       username: username,
       password: slot.password,
       hdQuality: hdQuality,
+      thumbnailCaptureSeconds: thumbSeconds,
     );
   }
 }
@@ -125,6 +205,7 @@ class _EnvSlot {
   final String username;
   final String password;
   final String hd;
+  final String thumbnailSeconds;
 
   const _EnvSlot({
     required this.index,
@@ -137,5 +218,6 @@ class _EnvSlot {
     required this.username,
     required this.password,
     required this.hd,
+    required this.thumbnailSeconds,
   });
 }

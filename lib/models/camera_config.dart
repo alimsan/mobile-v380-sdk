@@ -1,6 +1,10 @@
 import '../config/env_config.dart';
 
 class CameraConfig {
+  static const int defaultThumbnailCaptureSeconds = 6;
+  static const int minThumbnailCaptureSeconds = 1;
+  static const int maxThumbnailCaptureSeconds = 60;
+
   final String id;
   final String name;
   final String ip;
@@ -12,6 +16,7 @@ class CameraConfig {
   final bool hdQuality;
   final bool useCustomRtsp;
   final String customRtspUrl;
+  final int thumbnailCaptureSeconds;
 
   const CameraConfig({
     required this.id,
@@ -25,6 +30,7 @@ class CameraConfig {
     this.hdQuality = true,
     this.useCustomRtsp = false,
     this.customRtspUrl = '',
+    this.thumbnailCaptureSeconds = defaultThumbnailCaptureSeconds,
   });
 
   CameraConfig copyWith({
@@ -39,6 +45,7 @@ class CameraConfig {
     bool? hdQuality,
     bool? useCustomRtsp,
     String? customRtspUrl,
+    int? thumbnailCaptureSeconds,
   }) {
     return CameraConfig(
       id: id ?? this.id,
@@ -52,6 +59,8 @@ class CameraConfig {
       hdQuality: hdQuality ?? this.hdQuality,
       useCustomRtsp: useCustomRtsp ?? this.useCustomRtsp,
       customRtspUrl: customRtspUrl ?? this.customRtspUrl,
+      thumbnailCaptureSeconds:
+          thumbnailCaptureSeconds ?? this.thumbnailCaptureSeconds,
     );
   }
 
@@ -68,10 +77,16 @@ class CameraConfig {
       'hdQuality': hdQuality,
       'useCustomRtsp': useCustomRtsp,
       'customRtspUrl': customRtspUrl,
+      'thumbnailCaptureSeconds': thumbnailCaptureSeconds,
     };
   }
 
   factory CameraConfig.fromJson(Map<String, dynamic> json) {
+    final rawThumbSec = (json['thumbnailCaptureSeconds'] as num?)?.toInt();
+    final thumbSec = (rawThumbSec ?? defaultThumbnailCaptureSeconds).clamp(
+      minThumbnailCaptureSeconds,
+      maxThumbnailCaptureSeconds,
+    );
     return CameraConfig(
       id: json['id'] as String? ?? '',
       name: json['name'] as String? ?? 'Kamera CCTV',
@@ -84,6 +99,7 @@ class CameraConfig {
       hdQuality: json['hdQuality'] as bool? ?? true,
       useCustomRtsp: json['useCustomRtsp'] as bool? ?? false,
       customRtspUrl: json['customRtspUrl'] as String? ?? '',
+      thumbnailCaptureSeconds: thumbSec,
     );
   }
 

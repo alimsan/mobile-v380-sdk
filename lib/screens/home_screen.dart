@@ -60,6 +60,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             : () async {
                 await _listController.removeCamera(existing.id);
                 await _thumbnailManager.deleteCameraThumbnail(existing.id);
+                if (_inLiveView && mounted) {
+                  Navigator.of(context).maybePop();
+                }
               },
       ),
     );
@@ -118,19 +121,27 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           backgroundColor: const Color(0xFF0D1117),
           appBar: AppBar(
             backgroundColor: const Color(0xFF161B22),
+            titleSpacing: 12,
             title: const Row(
               children: [
-                Icon(Icons.shield_outlined, color: Color(0xFF3FB950), size: 22),
+                Icon(Icons.shield_outlined, color: Color(0xFF3FB950), size: 20),
                 SizedBox(width: 8),
-                Text(
-                  'CCTV380 Local',
-                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 18),
+                Expanded(
+                  child: Text(
+                    'CCTV380 Local',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
+                  ),
                 ),
               ],
             ),
             actions: [
               IconButton(
                 tooltip: _twoColumnGrid ? 'Tampilan 1 Kolom' : 'Tampilan 2 Kolom',
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
                 icon: Icon(
                   _twoColumnGrid
                       ? Icons.view_agenda_outlined
@@ -141,6 +152,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               ),
               IconButton(
                 tooltip: 'Perbarui semua thumbnail',
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
                 icon: const Icon(Icons.sync_rounded),
                 onPressed: () => _thumbnailManager.checkAndRefresh(
                   _listController.cameras,
@@ -149,11 +163,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               ),
               IconButton(
                 tooltip: 'Scan LAN',
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
                 icon: const Icon(Icons.radar_rounded),
                 onPressed: _openDiscovery,
               ),
               IconButton(
                 tooltip: 'Tambah kamera',
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
                 icon: const Icon(Icons.add_circle_outline_rounded),
                 onPressed: () => _openForm(),
               ),

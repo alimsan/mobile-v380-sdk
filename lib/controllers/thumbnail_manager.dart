@@ -36,7 +36,6 @@ class CameraThumbnailState {
 
 class ThumbnailManager extends ChangeNotifier {
   static const Duration _maxConnectWait = Duration(seconds: 12);
-  static const Duration _streamCaptureWindow = Duration(seconds: 8);
 
   final ThumbnailService _service;
   final Map<String, CameraThumbnailState> _states = {};
@@ -196,6 +195,12 @@ class ThumbnailManager extends ChangeNotifier {
   Future<void> _captureOne(CameraConfig camera) async {
     if (_disposed || _paused) return;
 
+    final captureSeconds = camera.thumbnailCaptureSeconds.clamp(
+      CameraConfig.minThumbnailCaptureSeconds,
+      CameraConfig.maxThumbnailCaptureSeconds,
+    );
+    final captureWindow = Duration(seconds: captureSeconds);
+
     final prev = stateFor(camera.id);
     _activeCameraId = camera.id;
     _states[camera.id] = prev.copyWith(isCapturing: true, clearError: true);
@@ -233,17 +238,15 @@ class ThumbnailManager extends ChangeNotifier {
       if (sampling || _disposed || _paused || doneCompleter.isCompleted) return;
       sampling = true;
       try {
-        // Give libmpv a moment to attach its surface, then poll throughout
-        // the capture window so cameras with longer GOPs (e.g. 4-5s) succeed.
-        await Future<void>.delayed(const Duration(milliseconds: 800));
+        // Sample across the configured stream window and keep the latest
+        // stabilized JPEG frame when the timer finishes.
+        await Future<void>.delayed(const Duration(milliseconds: 600));
         while (!_disposed && !_paused && !doneCompleter.isCompleted) {
           final bytes = await ctrl.captureJpegBytes();
           if (bytes != null && bytes.isNotEmpty) {
             capturedJpeg = bytes;
-            finish();
-            return;
           }
-          await Future<void>.delayed(const Duration(milliseconds: 450));
+          await Future<void>.delayed(const Duration(milliseconds: 650));
         }
       } finally {
         sampling = false;
@@ -265,7 +268,7 @@ class ThumbnailManager extends ChangeNotifier {
 
       if (ctrl.isVideoRendered && streamStartedAt == null) {
         streamStartedAt = DateTime.now();
-        windowTimer = Timer(_streamCaptureWindow, finish);
+        windowTimer = Timer(captureWindow, finish);
       }
 
       if (ctrl.isVideoRendered) {
@@ -274,11 +277,19 @@ class ThumbnailManager extends ChangeNotifier {
     }
 
     ctrl.addListener(onCtrlChanged);
-    overallTimer = Timer(_maxConnectWait + _streamCaptureWindow, finish);
+    overallTimer = Timer(_maxConnectWait + captureWindow, finish);
 
     try {
       await ctrl.start();
       await doneCompleter.future;
+      if (capturedJpeg == null &&
+          ctrl.isVideoRendered &&
+          !_paused &&
+          !_disposed) {
+        capturedJpeg = await ctrl
+            .captureJpegBytes()
+            .timeout(const Duration(milliseconds: 500), onTimeout: () => null);
+      }
     } catch (e) {
       errMsg ??= 'Gagal mengambil thumbnail: $e';
     } finally {

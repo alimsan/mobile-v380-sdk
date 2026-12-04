@@ -26,6 +26,7 @@ class _CameraFormDialogState extends State<CameraFormDialog> {
   late final TextEditingController _usernameCtrl;
   late final TextEditingController _passwordCtrl;
   late final TextEditingController _rtspCtrl;
+  late final TextEditingController _thumbSecCtrl;
 
   bool _hdQuality = true;
   bool _useCustomRtsp = false;
@@ -48,6 +49,10 @@ class _CameraFormDialogState extends State<CameraFormDialog> {
     _usernameCtrl = TextEditingController(text: c?.username ?? 'admin');
     _passwordCtrl = TextEditingController(text: c?.password ?? '');
     _rtspCtrl = TextEditingController(text: c?.customRtspUrl ?? '');
+    _thumbSecCtrl = TextEditingController(
+      text:
+          '${c?.thumbnailCaptureSeconds ?? CameraConfig.defaultThumbnailCaptureSeconds}',
+    );
     _hdQuality = c?.hdQuality ?? true;
     _useCustomRtsp = c?.useCustomRtsp ?? false;
   }
@@ -62,6 +67,7 @@ class _CameraFormDialogState extends State<CameraFormDialog> {
     _usernameCtrl.dispose();
     _passwordCtrl.dispose();
     _rtspCtrl.dispose();
+    _thumbSecCtrl.dispose();
     super.dispose();
   }
 
@@ -99,6 +105,12 @@ class _CameraFormDialogState extends State<CameraFormDialog> {
     if (!_formKey.currentState!.validate()) return;
     final devId = int.tryParse(_deviceIdCtrl.text.trim()) ?? 0;
     final port = int.tryParse(_portCtrl.text.trim()) ?? 8800;
+    final thumbSec = (int.tryParse(_thumbSecCtrl.text.trim()) ??
+            CameraConfig.defaultThumbnailCaptureSeconds)
+        .clamp(
+      CameraConfig.minThumbnailCaptureSeconds,
+      CameraConfig.maxThumbnailCaptureSeconds,
+    );
     final id = widget.initial?.id ??
         'cam_${devId > 0 ? devId : DateTime.now().millisecondsSinceEpoch}';
 
@@ -117,8 +129,43 @@ class _CameraFormDialogState extends State<CameraFormDialog> {
         hdQuality: _hdQuality,
         useCustomRtsp: _useCustomRtsp,
         customRtspUrl: _rtspCtrl.text.trim(),
+        thumbnailCaptureSeconds: thumbSec,
       ),
     );
+  }
+
+  Future<void> _confirmDelete() async {
+    final camName = widget.initial?.name.trim().isNotEmpty == true
+        ? widget.initial!.name.trim()
+        : 'kamera ini';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: const Color(0xFF161B22),
+        title: const Text('Hapus Kamera?'),
+        content: Text(
+          'Yakin ingin menghapus "$camName"? Data kamera dan thumbnail tersimpan akan dihapus.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Batal'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFFF85149),
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Hapus'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted) {
+      Navigator.of(context).pop();
+      widget.onDelete?.call();
+    }
   }
 
   @override
@@ -291,6 +338,25 @@ class _CameraFormDialogState extends State<CameraFormDialog> {
                     ),
                   ],
                 ],
+                const SizedBox(height: 10),
+                TextFormField(
+                  controller: _thumbSecCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'Durasi Ambil Thumbnail (detik)',
+                    helperText:
+                        'Lama stream saat ambil thumbnail (${CameraConfig.minThumbnailCaptureSeconds}-${CameraConfig.maxThumbnailCaptureSeconds} detik)',
+                  ),
+                  validator: (v) {
+                    final parsed = int.tryParse((v ?? '').trim());
+                    if (parsed == null ||
+                        parsed < CameraConfig.minThumbnailCaptureSeconds ||
+                        parsed > CameraConfig.maxThumbnailCaptureSeconds) {
+                      return 'Masukkan angka ${CameraConfig.minThumbnailCaptureSeconds}-${CameraConfig.maxThumbnailCaptureSeconds} detik';
+                    }
+                    return null;
+                  },
+                ),
               ],
             ),
           ),
@@ -302,10 +368,7 @@ class _CameraFormDialogState extends State<CameraFormDialog> {
             style: TextButton.styleFrom(
               foregroundColor: const Color(0xFFF85149),
             ),
-            onPressed: () {
-              Navigator.of(context).pop();
-              widget.onDelete!();
-            },
+            onPressed: _confirmDelete,
             child: const Text('Hapus'),
           ),
         TextButton(

@@ -206,6 +206,7 @@ class CameraTileCard extends StatelessWidget {
                           isCapturing: isCapturing,
                           isAuthError: isAuthError,
                           isExpired: info.isExpired(),
+                          captureSeconds: config.thumbnailCaptureSeconds,
                         ),
                       ],
                     ),
@@ -311,12 +312,14 @@ class _ThumbnailBadge extends StatelessWidget {
   final bool isCapturing;
   final bool isAuthError;
   final bool isExpired;
+  final int captureSeconds;
 
   const _ThumbnailBadge({
     required this.hasThumb,
     required this.isCapturing,
     required this.isAuthError,
     required this.isExpired,
+    required this.captureSeconds,
   });
 
   @override
@@ -328,7 +331,7 @@ class _ThumbnailBadge extends StatelessWidget {
       label = 'AUTH GAGAL';
     } else if (isCapturing) {
       dotColor = const Color(0xFFD29922);
-      label = hasThumb ? 'MEMPERBARUI...' : 'CAPTURE 6D...';
+      label = hasThumb ? 'MEMPERBARUI...' : 'CAPTURE ${captureSeconds}D...';
     } else if (hasThumb) {
       dotColor = isExpired ? const Color(0xFFD29922) : const Color(0xFF3FB950);
       label = isExpired ? 'STALE' : 'PREVIEW';

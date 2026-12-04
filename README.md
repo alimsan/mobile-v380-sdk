@@ -51,7 +51,7 @@ Beranda (`HomeScreen`) tidak menjalankan banyak live stream bersamaan untuk meng
 3. **Thumbnail tidak ada atau umur > 1 jam**:
    - Jika cache lama masih ada, tetap render gambar lama sambil menampilkan indikator `"Memperbarui..."`.
    - Antrean headless dijalankan **1 kamera per giliran** menggunakan profile SD (`640x360`, muted) tanpa memasang widget `Video` di UI.
-   - Window stream dibuka selama ±8 detik setelah frame ter-render untuk menunggu keyframe, lalu frame JPEG disimpan secara atomik.
+   - Window stream dibuka sesuai pengaturan durasi capture per kamera (`CCTV_<N>_THUMBNAIL_SECONDS` di `.env` atau edit langsung dari UI, default `6` detik, rentang `1–60` detik) setelah frame ter-render, lalu frame JPEG disimpan secara atomik.
 4. Saat keluar dari `LiveViewScreen`, aplikasi mengambil frame terbaru dari stream aktif untuk memperbarui thumbnail kamera tersebut.
 
 ---
@@ -74,7 +74,7 @@ Beranda (`HomeScreen`) tidak menjalankan banyak live stream bersamaan untuk meng
 lib/
 ├── main.dart                               # Entry point & inisialisasi MediaKit
 ├── config/
-│   └── env_config.dart                     # Loader preset kamera dari .env (--dart-define-from-file)
+│   └── env_config.dart                     # Loader preset kamera dari asset .env & dart-define
 ├── controllers/
 │   ├── camera_list_controller.dart         # State daftar kamera & persistensi
 │   ├── camera_stream_controller.dart       # Bridge UI <-> isolate & libmpv Player
@@ -132,22 +132,18 @@ lib/
 Pastikan HP/emulator berada di subnet Wi-Fi yang sama dengan kamera V380.
 
 ```bash
-# 1. Salin template env jika ingin pre-load kamera default saat first launch
+# 1. Salin template env lalu isi IP/ID/password kamera (atau biarkan kosong)
 cp .env.example .env
-# (Edit .env sesuai IP, Device ID, username, dan password kamera kamu)
 
-# 2. Install dependencies
-flutter pub get
+# 2. Clean, install dependencies, & jalankan langsung
+flutter clean && flutter pub get && flutter run
 
-# 3. Static analysis & unit test
+# Static analysis & unit test
 flutter analyze
 flutter test
 
-# 4. Jalankan di device terhubung (dengan preset .env)
-flutter run --dart-define-from-file=.env
-
-# 5. Build APK debug (dengan preset .env)
-flutter build apk --debug --dart-define-from-file=.env
+# Build APK debug
+flutter build apk --debug
 ```
 
 > **Catatan Build Windows**: `android/gradle.properties` menonaktifkan incremental Kotlin (`kotlin.incremental=false`), paralelisme Gradle (`org.gradle.parallel=false`), dan membatasi worker (`org.gradle.workers.max=2`) untuk mencegah konflik file lock serta masalah path cache lintas-drive di Windows.
@@ -157,5 +153,6 @@ flutter build apk --debug --dart-define-from-file=.env
 ## Konfigurasi Environment (`.env`)
 
 - File `.env` sudah masuk `.gitignore` agar IP lokal, MAC, Device ID, dan password kamera tidak ikut ter-commit ke GitHub.
-- Gunakan [`.env.example`](.env.example) sebagai template (mendukung slot `CCTV_1_*` sampai `CCTV_4_*`).
-- Kalau dijalankan tanpa `--dart-define-from-file=.env`, `EnvConfig.defaultCameras()` mengembalikan list kosong sehingga kamera bisa langsung ditambahkan dari UI lewat tombol **+** atau **Scan LAN**.
+- Karena `.env` terdaftar di `assets:` pada `pubspec.yaml`, wajib salin [`.env.example`](.env.example) menjadi `.env` sebelum build/run (`cp .env.example .env`).
+- `.env` otomatis diload saat startup oleh `EnvConfig.load()` (mendukung slot `CCTV_1_*` sampai `CCTV_4_*`), sehingga cukup `flutter clean && flutter pub get && flutter run` tanpa flag tambahan (`--dart-define-from-file` tetap opsional untuk override).
+- Jika nilai di `.env` dibiarkan kosong, `EnvConfig.defaultCameras()` mengembalikan list kosong sehingga kamera bisa langsung ditambahkan dari UI lewat tombol **+** atau **Scan LAN**.

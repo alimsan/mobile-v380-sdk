@@ -171,6 +171,8 @@ class _LiveViewScreenState extends State<LiveViewScreen>
                       children: [
                         Text(
                           cfg.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
                             fontSize: 16,
                             fontWeight: FontWeight.w700,
@@ -183,6 +185,8 @@ class _LiveViewScreenState extends State<LiveViewScreen>
                             codecName,
                             if (status.fps > 0) '${status.fps} fps',
                           ].join(' • '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
                             fontSize: 11,
                             color: Color(0xFF8B949E),
