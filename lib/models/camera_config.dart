@@ -1,0 +1,93 @@
+import '../config/env_config.dart';
+
+class CameraConfig {
+  final String id;
+  final String name;
+  final String ip;
+  final int port;
+  final int deviceId;
+  final String mac;
+  final String username;
+  final String password;
+  final bool hdQuality;
+  final bool useCustomRtsp;
+  final String customRtspUrl;
+
+  const CameraConfig({
+    required this.id,
+    required this.name,
+    required this.ip,
+    this.port = 8800,
+    required this.deviceId,
+    this.mac = '',
+    this.username = 'admin',
+    this.password = '',
+    this.hdQuality = true,
+    this.useCustomRtsp = false,
+    this.customRtspUrl = '',
+  });
+
+  CameraConfig copyWith({
+    String? id,
+    String? name,
+    String? ip,
+    int? port,
+    int? deviceId,
+    String? mac,
+    String? username,
+    String? password,
+    bool? hdQuality,
+    bool? useCustomRtsp,
+    String? customRtspUrl,
+  }) {
+    return CameraConfig(
+      id: id ?? this.id,
+      name: name ?? this.name,
+      ip: ip ?? this.ip,
+      port: port ?? this.port,
+      deviceId: deviceId ?? this.deviceId,
+      mac: mac ?? this.mac,
+      username: username ?? this.username,
+      password: password ?? this.password,
+      hdQuality: hdQuality ?? this.hdQuality,
+      useCustomRtsp: useCustomRtsp ?? this.useCustomRtsp,
+      customRtspUrl: customRtspUrl ?? this.customRtspUrl,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'name': name,
+      'ip': ip,
+      'port': port,
+      'deviceId': deviceId,
+      'mac': mac,
+      'username': username,
+      'password': password,
+      'hdQuality': hdQuality,
+      'useCustomRtsp': useCustomRtsp,
+      'customRtspUrl': customRtspUrl,
+    };
+  }
+
+  factory CameraConfig.fromJson(Map<String, dynamic> json) {
+    return CameraConfig(
+      id: json['id'] as String? ?? '',
+      name: json['name'] as String? ?? 'Kamera CCTV',
+      ip: json['ip'] as String? ?? '',
+      port: (json['port'] as num?)?.toInt() ?? 8800,
+      deviceId: (json['deviceId'] as num?)?.toInt() ?? 0,
+      mac: json['mac'] as String? ?? '',
+      username: json['username'] as String? ?? 'admin',
+      password: json['password'] as String? ?? '',
+      hdQuality: json['hdQuality'] as bool? ?? true,
+      useCustomRtsp: json['useCustomRtsp'] as bool? ?? false,
+      customRtspUrl: json['customRtspUrl'] as String? ?? '',
+    );
+  }
+
+  static List<CameraConfig> defaultCameras() {
+    return EnvConfig.defaultCameras();
+  }
+}
