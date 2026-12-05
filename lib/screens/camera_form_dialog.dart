@@ -437,7 +437,8 @@ class _CameraFormDialogState extends State<CameraFormDialog> {
                   decoration: const InputDecoration(
                     labelText: 'Durasi Ambil Thumbnail (detik)',
                     helperText:
-                        'Lama stream saat ambil thumbnail (${CameraConfig.minThumbnailCaptureSeconds}-${CameraConfig.maxThumbnailCaptureSeconds} detik)',
+                        'Batas maksimal ambil thumbnail (${CameraConfig.minThumbnailCaptureSeconds}-${CameraConfig.maxThumbnailCaptureSeconds} detik, berhenti otomatis begitu gambar siap)',
+                    helperMaxLines: 2,
                   ),
                   validator: (v) {
                     final parsed = int.tryParse((v ?? '').trim());

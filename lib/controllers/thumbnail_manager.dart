@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import '../models/camera_config.dart';
 import '../models/stream_status.dart';
+import '../services/thumbnail_frame_validator.dart';
 import '../services/thumbnail_service.dart';
 import 'camera_stream_controller.dart';
 
@@ -115,6 +116,8 @@ class ThumbnailManager extends ChangeNotifier {
     Uint8List jpegBytes,
   ) async {
     if (_disposed || jpegBytes.isEmpty) return;
+    if (!await ThumbnailFrameValidator.isValidJpeg(jpegBytes)) return;
+    if (_disposed) return;
     final prev = stateFor(cameraId);
     final updatedInfo = await _service.saveThumbnail(
       cameraId,
@@ -238,15 +241,16 @@ class ThumbnailManager extends ChangeNotifier {
       if (sampling || _disposed || _paused || doneCompleter.isCompleted) return;
       sampling = true;
       try {
-        // Sample across the configured stream window and keep the latest
-        // stabilized JPEG frame when the timer finishes.
-        await Future<void>.delayed(const Duration(milliseconds: 600));
         while (!_disposed && !_paused && !doneCompleter.isCompleted) {
           final bytes = await ctrl.captureJpegBytes();
-          if (bytes != null && bytes.isNotEmpty) {
+          if (bytes != null &&
+              bytes.isNotEmpty &&
+              await ThumbnailFrameValidator.isValidJpeg(bytes)) {
             capturedJpeg = bytes;
+            finish();
+            return;
           }
-          await Future<void>.delayed(const Duration(milliseconds: 650));
+          await Future<void>.delayed(const Duration(milliseconds: 250));
         }
       } finally {
         sampling = false;
@@ -286,9 +290,13 @@ class ThumbnailManager extends ChangeNotifier {
           ctrl.isVideoRendered &&
           !_paused &&
           !_disposed) {
-        capturedJpeg = await ctrl
+        final candidate = await ctrl
             .captureJpegBytes()
             .timeout(const Duration(milliseconds: 500), onTimeout: () => null);
+        if (candidate != null &&
+            await ThumbnailFrameValidator.isValidJpeg(candidate)) {
+          capturedJpeg = candidate;
+        }
       }
     } catch (e) {
       errMsg ??= 'Gagal mengambil thumbnail: $e';

@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:typed_data';
+import 'package:cctv380_pro/services/thumbnail_frame_validator.dart';
 import 'package:cctv380_pro/services/thumbnail_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -56,6 +57,67 @@ void main() {
       final loaded = await service.loadThumbnail('cam_2');
       expect(loaded.exists, isTrue);
       expect(loaded.isExpired(), isTrue);
+    });
+  });
+
+  group('ThumbnailFrameValidator', () {
+    Uint8List solidRgba(int width, int height, int r, int g, int b) {
+      final buf = Uint8List(width * height * 4);
+      for (int i = 0; i < width * height; i++) {
+        final off = i * 4;
+        buf[off] = r;
+        buf[off + 1] = g;
+        buf[off + 2] = b;
+        buf[off + 3] = 255;
+      }
+      return buf;
+    }
+
+    test('rejects solid black and flat grey ghosted frames', () {
+      expect(
+        ThumbnailFrameValidator.hasVisualDetail(solidRgba(32, 18, 0, 0, 0)),
+        isFalse,
+      );
+      expect(
+        ThumbnailFrameValidator.hasVisualDetail(solidRgba(32, 18, 128, 128, 128)),
+        isFalse,
+      );
+
+      // Grey error-concealed frame with minor faint ±4 artifacts
+      final faintGrey = solidRgba(32, 18, 128, 128, 128);
+      for (int i = 0; i < 32 * 18; i++) {
+        final v = 128 + ((i % 3) - 1) * 4;
+        faintGrey[i * 4] = v;
+        faintGrey[i * 4 + 1] = v;
+        faintGrey[i * 4 + 2] = v;
+      }
+      expect(ThumbnailFrameValidator.hasVisualDetail(faintGrey), isFalse);
+    });
+
+    test('accepts dark night IR scene with illuminated objects and daylight scene', () {
+      // Dark IR scene (~18 luma background) with bright walls/objects & OSD timestamp
+      final nightIr = solidRgba(32, 18, 16, 16, 16);
+      for (int i = 0; i < 32 * 18; i++) {
+        if (i % 4 == 0 || (i >= 60 && i <= 150)) {
+          nightIr[i * 4] = 175;
+          nightIr[i * 4 + 1] = 175;
+          nightIr[i * 4 + 2] = 175;
+        }
+      }
+      expect(ThumbnailFrameValidator.hasVisualDetail(nightIr), isTrue);
+
+      // Normal daylight scene with varied brightness/colors
+      final daylight = Uint8List(32 * 18 * 4);
+      for (int y = 0; y < 18; y++) {
+        for (int x = 0; x < 32; x++) {
+          final off = (y * 32 + x) * 4;
+          daylight[off] = (x * 7 + y * 5) & 0xFF;
+          daylight[off + 1] = (40 + y * 10) & 0xFF;
+          daylight[off + 2] = (200 - x * 5) & 0xFF;
+          daylight[off + 3] = 255;
+        }
+      }
+      expect(ThumbnailFrameValidator.hasVisualDetail(daylight), isTrue);
     });
   });
 }
