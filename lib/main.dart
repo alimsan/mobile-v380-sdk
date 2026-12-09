@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:media_kit/media_kit.dart';
 import 'config/env_config.dart';
-import 'screens/home_screen.dart';
+import 'screens/main_shell_screen.dart';
+import 'smart_socket/controllers/socket_controller.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -11,12 +12,14 @@ Future<void> main() async {
 }
 
 class Cctv380App extends StatelessWidget {
-  const Cctv380App({super.key});
+  const Cctv380App({super.key, this.socketController});
+
+  final SocketController? socketController;
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'CCTV380 Local',
+      title: 'CCTV380 & Smart Socket',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         useMaterial3: true,
@@ -33,7 +36,7 @@ class Cctv380App extends StatelessWidget {
           isDense: true,
         ),
       ),
-      home: const HomeScreen(),
+      home: MainShellScreen(socketController: socketController),
     );
   }
 }

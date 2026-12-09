@@ -9,7 +9,7 @@
 	<key>CFBundleDisplayName</key>
 	<string>CCTV380 Local</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Aplikasi membutuhkan akses jaringan lokal untuk menemukan dan menampilkan stream kamera CCTV V380 di LAN.</string>
+	<string>Aplikasi membutuhkan akses jaringan lokal untuk menemukan dan mengontrol kamera CCTV V380 serta Smart Socket CozyLife di LAN.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Aplikasi membutuhkan akses mikrofon untuk fitur bicara dua arah ke kamera CCTV V380.</string>
 	<key>NSAppTransportSecurity</key>
