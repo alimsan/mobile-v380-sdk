@@ -6,6 +6,7 @@ import '../widgets/camera_tile_card.dart';
 import 'camera_form_dialog.dart';
 import 'discovery_sheet.dart';
 import 'live_view_screen.dart';
+import 'playback_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -103,6 +104,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           onThumbnailCaptured: (jpegBytes) =>
               _thumbnailManager.saveExternalThumbnail(cam.id, jpegBytes),
         ),
+      ),
+    );
+    _inLiveView = false;
+    if (mounted) {
+      _thumbnailManager.resumeFromLiveView(_listController.cameras);
+    }
+  }
+
+  Future<void> _openPlayback(CameraConfig cam) async {
+    if (cam.useCustomRtsp) return;
+    _inLiveView = true;
+    await _thumbnailManager.pauseForLiveView();
+    if (!mounted) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => PlaybackScreen(camera: cam),
       ),
     );
     _inLiveView = false;
@@ -236,6 +253,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       thumbnailState: _thumbnailManager.stateFor(cam.id),
       onEdit: () => _openForm(cam),
       onOpenLive: () => _openLiveView(cam),
+      onOpenPlayback: cam.useCustomRtsp ? null : () => _openPlayback(cam),
       onRefreshThumbnail: () => _thumbnailManager.refreshSingle(cam),
     );
   }

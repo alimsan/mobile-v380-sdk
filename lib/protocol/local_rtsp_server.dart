@@ -31,6 +31,7 @@ class LocalRtspServer {
 
   int get port => _port;
   int get keyframeSeq => _keyframeSeq;
+  bool get hasPlayingSession => _sessions.any((s) => s._playing);
   String get rtspUrl => 'rtsp://127.0.0.1:$_port/live/$_streamGeneration';
   VideoCodec get codec => _codec;
   bool get isReady =>

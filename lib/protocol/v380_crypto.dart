@@ -32,6 +32,37 @@ class V380Crypto {
     return out;
   }
 
+  /// Format password bertag `7F 6F 5F 64` + 16B random key + dual-ECB PKCS#7,
+  /// dipakai oleh perintah Cloud Relay `cmd 365` (Get Device / SD Info).
+  static Uint8List generateTaggedPassword(String password, {Random? random}) {
+    final rng = random ?? Random.secure();
+    final rk = Uint8List(16);
+    for (int i = 0; i < 16; i++) {
+      rk[i] = _randomCharset.codeUnitAt(rng.nextInt(_randomCharset.length));
+    }
+
+    final pwBytes = ascii.encode(password);
+    final padLen = 16 - (pwBytes.length % 16);
+    final paddedLen = pwBytes.length + padLen;
+    final padded = Uint8List(paddedLen);
+    padded.setRange(0, pwBytes.length, pwBytes);
+    for (int i = pwBytes.length; i < paddedLen; i++) {
+      padded[i] = padLen;
+    }
+
+    _transformEcbBlocks(padded, paddedLen, _staticKey, forEncryption: true);
+    _transformEcbBlocks(padded, paddedLen, rk, forEncryption: true);
+
+    final out = Uint8List(4 + 16 + paddedLen);
+    out[0] = 0x7F;
+    out[1] = 0x6F;
+    out[2] = 0x5F;
+    out[3] = 0x64;
+    out.setRange(4, 20, rk);
+    out.setRange(20, out.length, padded);
+    return out;
+  }
+
   static Uint8List generateMediaKey(int authTicket) {
     final aesKey = Uint8List(16);
     writeUint32LE(aesKey, 0, authTicket);

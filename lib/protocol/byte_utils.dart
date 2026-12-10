@@ -152,6 +152,17 @@ class BufferedSocketReader {
     return _takeUpTo(count);
   }
 
+  Future<Uint8List?> readSome({
+    int maxBytes = 32768,
+    Duration timeout = const Duration(seconds: 3),
+  }) async {
+    final deadline = DateTime.now().add(timeout);
+    if (!await _waitForBytes(1, deadline)) {
+      return null;
+    }
+    return _takeUpTo(maxBytes);
+  }
+
   Future<Uint8List?> readAvailableAtLeast(
     int minBytes, {
     int maxBytes = 4096,

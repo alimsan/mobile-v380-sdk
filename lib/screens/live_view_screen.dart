@@ -10,6 +10,7 @@ import '../protocol/v380_commands.dart';
 import '../services/thumbnail_service.dart';
 import '../widgets/live_preview_overlay.dart';
 import '../widgets/ptz_control_pad.dart';
+import 'playback_screen.dart';
 
 class LiveViewScreen extends StatefulWidget {
   final CameraConfig initialCamera;
@@ -115,6 +116,22 @@ class _LiveViewScreenState extends State<LiveViewScreen>
     final updated = await widget.onEditCamera(_controller.config);
     if (updated != null && mounted) {
       await _controller.updateConfig(updated);
+    }
+  }
+
+  Future<void> _openPlayback() async {
+    if (_controller.config.useCustomRtsp) return;
+    await _talkback.stop();
+    await _controller.setTemporaryMute(false);
+    await _controller.stop();
+    if (!mounted) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => PlaybackScreen(camera: _controller.config),
+      ),
+    );
+    if (mounted) {
+      await _controller.start();
     }
   }
 
@@ -274,13 +291,37 @@ class _LiveViewScreenState extends State<LiveViewScreen>
                       ],
                     ),
                     actions: [
+                      if (!cfg.useCustomRtsp)
+                        IconButton(
+                          tooltip: 'Rekaman SD Card',
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 4),
+                          constraints: const BoxConstraints(
+                            minWidth: 36,
+                            minHeight: 36,
+                          ),
+                          icon: const Icon(Icons.history_rounded),
+                          onPressed: _openPlayback,
+                        ),
                       IconButton(
                         tooltip: 'Sambung ulang',
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        constraints: const BoxConstraints(
+                          minWidth: 36,
+                          minHeight: 36,
+                        ),
                         icon: const Icon(Icons.refresh_rounded),
                         onPressed: _handleManualReconnect,
                       ),
                       IconButton(
                         tooltip: 'Kualitas HD/SD',
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        constraints: const BoxConstraints(
+                          minWidth: 36,
+                          minHeight: 36,
+                        ),
                         onPressed:
                             cfg.useCustomRtsp ? null : _handleToggleQuality,
                         icon: Container(
@@ -306,6 +347,12 @@ class _LiveViewScreenState extends State<LiveViewScreen>
                       ),
                       IconButton(
                         tooltip: 'Edit kamera',
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        constraints: const BoxConstraints(
+                          minWidth: 36,
+                          minHeight: 36,
+                        ),
                         icon: const Icon(Icons.tune_rounded),
                         onPressed: _editCamera,
                       ),

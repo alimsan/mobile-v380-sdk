@@ -7,6 +7,7 @@ class CameraTileCard extends StatelessWidget {
   final CameraConfig config;
   final CameraThumbnailState thumbnailState;
   final VoidCallback onOpenLive;
+  final VoidCallback? onOpenPlayback;
   final VoidCallback onEdit;
   final VoidCallback onRefreshThumbnail;
 
@@ -15,6 +16,7 @@ class CameraTileCard extends StatelessWidget {
     required this.config,
     required this.thumbnailState,
     required this.onOpenLive,
+    this.onOpenPlayback,
     required this.onEdit,
     required this.onRefreshThumbnail,
   });
@@ -240,65 +242,154 @@ class CameraTileCard extends StatelessWidget {
           ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    config.useCustomRtsp
-                        ? 'RTSP Custom'
-                        : 'ID ${config.deviceId}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: Color(0xFF8B949E),
-                      fontSize: 12,
-                    ),
-                  ),
-                ),
-                IconButton(
-                  tooltip: 'Perbarui thumbnail',
-                  icon: isCapturing
-                      ? const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(
-                          Icons.refresh_rounded,
-                          size: 20,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final isCompactTile = constraints.maxWidth < 235;
+                if (isCompactTile) {
+                  return Row(
+                    children: [
+                      if (!config.useCustomRtsp && onOpenPlayback != null)
+                        IconButton(
+                          tooltip: 'Rekaman SD Card',
+                          icon: const Icon(
+                            Icons.history_rounded,
+                            size: 19,
+                            color: Color(0xFF58A6FF),
+                          ),
+                          onPressed: onOpenPlayback,
+                          visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(
+                            minWidth: 30,
+                            minHeight: 32,
+                          ),
+                        ),
+                      PopupMenuButton<String>(
+                        tooltip: 'Menu kamera',
+                        icon: const Icon(
+                          Icons.more_vert,
+                          size: 19,
                           color: Color(0xFFC9D1D9),
                         ),
-                  onPressed: isCapturing ? null : onRefreshThumbnail,
-                  visualDensity: VisualDensity.compact,
-                ),
-                IconButton(
-                  tooltip: 'Edit kamera',
-                  icon: const Icon(
-                    Icons.tune_rounded,
-                    size: 20,
-                    color: Color(0xFFC9D1D9),
-                  ),
-                  onPressed: onEdit,
-                  visualDensity: VisualDensity.compact,
-                ),
-                FilledButton.tonalIcon(
-                  onPressed: onOpenLive,
-                  icon: const Icon(Icons.videocam_rounded, size: 16),
-                  label: const Text('Live'),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: const Color(0xFF238636),
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 6,
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(
+                          minWidth: 30,
+                          minHeight: 32,
+                        ),
+                        color: const Color(0xFF161B22),
+                        onSelected: (value) {
+                          if (value == 'refresh' && !isCapturing) {
+                            onRefreshThumbnail();
+                          }
+                          if (value == 'edit') onEdit();
+                        },
+                        itemBuilder: (context) => [
+                          PopupMenuItem(
+                            value: 'refresh',
+                            enabled: !isCapturing,
+                            child: const Text('Perbarui Thumbnail'),
+                          ),
+                          const PopupMenuItem(
+                            value: 'edit',
+                            child: Text('Edit Kamera'),
+                          ),
+                        ],
+                      ),
+                      const Spacer(),
+                      FilledButton.tonalIcon(
+                        onPressed: onOpenLive,
+                        icon: const Icon(Icons.videocam_rounded, size: 15),
+                        label: const Text('Live'),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: const Color(0xFF238636),
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          minimumSize: const Size(0, 32),
+                          textStyle: const TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  );
+                }
+
+                return Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        config.useCustomRtsp
+                            ? 'RTSP Custom'
+                            : 'ID ${config.deviceId}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Color(0xFF8B949E),
+                          fontSize: 12,
+                        ),
+                      ),
                     ),
-                    textStyle: const TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
+                    if (!config.useCustomRtsp && onOpenPlayback != null)
+                      IconButton(
+                        tooltip: 'Rekaman SD Card',
+                        icon: const Icon(
+                          Icons.history_rounded,
+                          size: 20,
+                          color: Color(0xFF58A6FF),
+                        ),
+                        onPressed: onOpenPlayback,
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    IconButton(
+                      tooltip: 'Perbarui thumbnail',
+                      icon: isCapturing
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(
+                              Icons.refresh_rounded,
+                              size: 20,
+                              color: Color(0xFFC9D1D9),
+                            ),
+                      onPressed: isCapturing ? null : onRefreshThumbnail,
+                      visualDensity: VisualDensity.compact,
                     ),
-                  ),
-                ),
-              ],
+                    IconButton(
+                      tooltip: 'Edit kamera',
+                      icon: const Icon(
+                        Icons.tune_rounded,
+                        size: 20,
+                        color: Color(0xFFC9D1D9),
+                      ),
+                      onPressed: onEdit,
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    FilledButton.tonalIcon(
+                      onPressed: onOpenLive,
+                      icon: const Icon(Icons.videocam_rounded, size: 16),
+                      label: const Text('Live'),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: const Color(0xFF238636),
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                        textStyle: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                );
+              },
             ),
           ),
         ],
