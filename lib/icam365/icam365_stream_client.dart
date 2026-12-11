@@ -519,7 +519,8 @@ class Icam365StreamClient {
   final String deviceUuid;
   final String devicePassword;
   final String cloudSignalConfig;
-  final bool hdQuality;
+  bool _targetHdQuality;
+  final bool progressiveHdUpgrade;
   final ConnectionMode connectionMode;
 
   final void Function(FrameData frame)? onVideoFrame;
@@ -534,23 +535,28 @@ class Icam365StreamClient {
   Uint8List? _key16;
   StreamSubscription<Uint8List>? _packetSub;
   Timer? _watchdogTimer;
-  DateTime _lastMediaAt = DateTime.now();
+  Timer? _hdUpgradeTimer;
+  Timer? _startMediaRetryTimer;
+  DateTime _lastVideoFrameAt = DateTime.now();
   bool _stopped = false;
   bool _startedMedia = false;
+  bool _upgradedToHd = false;
+  int _videoFrameCount = 0;
   Completer<void>? _authCompleter;
 
   Icam365StreamClient({
     required this.deviceUuid,
     required this.devicePassword,
     required this.cloudSignalConfig,
-    this.hdQuality = true,
+    bool hdQuality = true,
+    this.progressiveHdUpgrade = false,
     this.connectionMode = ConnectionMode.auto,
     this.onVideoFrame,
     this.onAudioFrame,
     this.onTransportReady,
     this.onDisconnected,
     this.onAuthFailed,
-  });
+  }) : _targetHdQuality = hdQuality;
 
   /// Menguji koneksi signaling TCP 9000 tanpa membuka stream media penuh.
   static Future<({bool success, String message})> testSignaling({
@@ -681,11 +687,11 @@ class Icam365StreamClient {
       }
       if (_stopped) return false;
 
-      _lastMediaAt = DateTime.now();
+      _lastVideoFrameAt = DateTime.now();
       _watchdogTimer = Timer.periodic(const Duration(seconds: 3), (_) {
         if (_stopped) return;
-        if (DateTime.now().difference(_lastMediaAt) >
-            const Duration(seconds: 15)) {
+        if (DateTime.now().difference(_lastVideoFrameAt) >
+            const Duration(seconds: 9)) {
           onDisconnected?.call('Stream iCam365 tidak mengirim frame (timeout).');
         }
       });
@@ -706,6 +712,9 @@ class Icam365StreamClient {
     if (_stopped || sctp == null || key16 == null || transport == null) return;
 
     final result = sctp.ingestPacket(packet, key16);
+    for (final ctrlPkt in result.controlResponses) {
+      transport.send(ctrlPkt);
+    }
     if (result.receivedData) {
       transport.send(sctp.buildSackPacket());
     }
@@ -756,21 +765,73 @@ class Icam365StreamClient {
           for (final p in sctp.buildStartAudioPackets(key16)) {
             transport.send(p);
           }
-          for (final p in sctp.buildSetQualityPackets(hdQuality, key16)) {
+          final initialHd = _targetHdQuality && !progressiveHdUpgrade;
+          _upgradedToHd = initialHd || !_targetHdQuality;
+          for (final p in sctp.buildSetQualityPackets(initialHd, key16)) {
             transport.send(p);
           }
+          _startMediaRetryTimer?.cancel();
+          _startMediaRetryTimer = Timer(const Duration(milliseconds: 1500), () {
+            final curSctp = _sctp;
+            final curKey = _key16;
+            final curTransport = _transport;
+            if (_stopped ||
+                _videoFrameCount > 0 ||
+                curSctp == null ||
+                curKey == null ||
+                curTransport == null) {
+              return;
+            }
+            for (final p in curSctp.buildStartVideoPackets(curKey)) {
+              curTransport.send(p);
+            }
+            for (final p in curSctp.buildSetQualityPackets(_targetHdQuality, curKey)) {
+              curTransport.send(p);
+            }
+          });
         }
       }
     }
   }
 
+  void _triggerHdUpgradeIfNeeded() {
+    if (_stopped || _upgradedToHd || !_targetHdQuality) return;
+    _upgradedToHd = true;
+    _hdUpgradeTimer?.cancel();
+    _hdUpgradeTimer = null;
+    setQuality(true);
+  }
+
   void _handleVideoFrame(Uint8List plain) {
-    _lastMediaAt = DateTime.now();
     final bd = ByteData.sublistView(plain);
     final codecId = bd.getUint16(0, Endian.little);
     final flags = bd.getUint16(2, Endian.little);
     final frameNo = bd.getUint32(4, Endian.little);
+    final frameSize = bd.getUint32(8, Endian.little);
     final tsMs = bd.getUint32(12, Endian.little);
+
+    final payloadLen = plain.length - 16;
+    if (payloadLen <= 0) return;
+    if (frameSize > 0 && payloadLen != frameSize) {
+      return;
+    }
+
+    _lastVideoFrameAt = DateTime.now();
+    _videoFrameCount++;
+    if (_videoFrameCount == 1) {
+      _startMediaRetryTimer?.cancel();
+      _startMediaRetryTimer = null;
+    }
+    if (!_upgradedToHd && _targetHdQuality && progressiveHdUpgrade) {
+      if (_videoFrameCount == 1) {
+        _hdUpgradeTimer ??= Timer(
+          const Duration(milliseconds: 2200),
+          _triggerHdUpgradeIfNeeded,
+        );
+      } else if (_videoFrameCount >= 10) {
+        _triggerHdUpgradeIfNeeded();
+      }
+    }
 
     final codec = switch (codecId) {
       TangeSctpEngine.codecH265 => VideoCodec.h265,
@@ -796,7 +857,6 @@ class Icam365StreamClient {
   }
 
   void _handleAudioFrame(Uint8List plain) {
-    _lastMediaAt = DateTime.now();
     final bd = ByteData.sublistView(plain);
     final codecId = bd.getUint16(0, Endian.little);
     if (codecId != TangeSctpEngine.codecPcma) return;
@@ -817,6 +877,10 @@ class Icam365StreamClient {
   }
 
   void setQuality(bool hd) {
+    _targetHdQuality = hd;
+    _upgradedToHd = true;
+    _hdUpgradeTimer?.cancel();
+    _hdUpgradeTimer = null;
     final sctp = _sctp;
     final key16 = _key16;
     final transport = _transport;
@@ -851,6 +915,10 @@ class Icam365StreamClient {
     _stopped = true;
     _watchdogTimer?.cancel();
     _watchdogTimer = null;
+    _hdUpgradeTimer?.cancel();
+    _hdUpgradeTimer = null;
+    _startMediaRetryTimer?.cancel();
+    _startMediaRetryTimer = null;
     if (_authCompleter != null && !_authCompleter!.isCompleted) {
       _authCompleter!.complete();
     }

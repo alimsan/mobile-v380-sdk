@@ -1,12 +1,14 @@
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+enum FrameVisualStatus { validDetail, flatGrey, flatDarkOrUniform, invalid }
+
 class ThumbnailFrameValidator {
   static const int minJpegBytes = 1500;
 
-  static bool hasVisualDetail(Uint8List rgba) {
+  static FrameVisualStatus classifyRgba(Uint8List rgba) {
     final pixelCount = rgba.length ~/ 4;
-    if (pixelCount <= 0) return false;
+    if (pixelCount <= 0) return FrameVisualStatus.invalid;
 
     final lumas = Uint8List(pixelCount);
     int minLuma = 255;
@@ -25,10 +27,6 @@ class ThumbnailFrameValidator {
       sumLuma += luma;
     }
 
-    if (maxLuma < 24 || (maxLuma - minLuma) < 28) {
-      return false;
-    }
-
     final mean = sumLuma / pixelCount;
     double absDevSum = 0;
     int detailPixels = 0;
@@ -42,11 +40,31 @@ class ThumbnailFrameValidator {
 
     final mad = absDevSum / pixelCount;
     final detailRatio = detailPixels / pixelCount;
-    return mad >= 9.0 && detailRatio >= 0.08;
+    if (maxLuma >= 24 &&
+        (maxLuma - minLuma) >= 28 &&
+        mad >= 9.0 &&
+        detailRatio >= 0.08) {
+      return FrameVisualStatus.validDetail;
+    }
+
+    if (minLuma >= 100 &&
+        maxLuma <= 156 &&
+        (maxLuma - minLuma) <= 24 &&
+        mad < 9.0) {
+      return FrameVisualStatus.flatGrey;
+    }
+
+    return FrameVisualStatus.flatDarkOrUniform;
   }
 
-  static Future<bool> isValidJpeg(Uint8List jpegBytes) async {
-    if (jpegBytes.length < minJpegBytes) return false;
+  static bool hasVisualDetail(Uint8List rgba) {
+    return classifyRgba(rgba) == FrameVisualStatus.validDetail;
+  }
+
+  static Future<FrameVisualStatus> classifyJpeg(Uint8List? jpegBytes) async {
+    if (jpegBytes == null || jpegBytes.length < minJpegBytes) {
+      return FrameVisualStatus.invalid;
+    }
 
     ui.Codec? codec;
     ui.Image? image;
@@ -59,13 +77,17 @@ class ThumbnailFrameValidator {
       final frame = await codec.getNextFrame();
       image = frame.image;
       final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
-      if (data == null) return false;
-      return hasVisualDetail(data.buffer.asUint8List());
+      if (data == null) return FrameVisualStatus.invalid;
+      return classifyRgba(data.buffer.asUint8List());
     } catch (_) {
-      return false;
+      return FrameVisualStatus.invalid;
     } finally {
       image?.dispose();
       codec?.dispose();
     }
+  }
+
+  static Future<bool> isValidJpeg(Uint8List jpegBytes) async {
+    return await classifyJpeg(jpegBytes) == FrameVisualStatus.validDetail;
   }
 }

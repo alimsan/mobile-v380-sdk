@@ -70,6 +70,7 @@ class Icam365CloudSession {
   final int userId;
   final String email;
   final String token;
+  final String accountPassword;
   final String apiBaseUrl;
   final String openApiBaseUrl;
   final DateTime? updatedAt;
@@ -78,6 +79,7 @@ class Icam365CloudSession {
     this.userId = 0,
     required this.email,
     required this.token,
+    this.accountPassword = '',
     this.apiBaseUrl = 'https://api-ea01.tange365.com',
     this.openApiBaseUrl = 'https://openapi-ea01.tange365.com',
     this.updatedAt,
@@ -85,11 +87,32 @@ class Icam365CloudSession {
 
   bool get isValid => token.trim().isNotEmpty;
 
+  Icam365CloudSession copyWith({
+    int? userId,
+    String? email,
+    String? token,
+    String? accountPassword,
+    String? apiBaseUrl,
+    String? openApiBaseUrl,
+    DateTime? updatedAt,
+  }) {
+    return Icam365CloudSession(
+      userId: userId ?? this.userId,
+      email: email ?? this.email,
+      token: token ?? this.token,
+      accountPassword: accountPassword ?? this.accountPassword,
+      apiBaseUrl: apiBaseUrl ?? this.apiBaseUrl,
+      openApiBaseUrl: openApiBaseUrl ?? this.openApiBaseUrl,
+      updatedAt: updatedAt ?? this.updatedAt,
+    );
+  }
+
   Map<String, dynamic> toJson() {
     return {
       'userId': userId,
       'email': email,
       'token': token,
+      if (accountPassword.isNotEmpty) 'accountPassword': accountPassword,
       'apiBaseUrl': apiBaseUrl,
       'openApiBaseUrl': openApiBaseUrl,
       if (updatedAt != null) 'updatedAt': updatedAt!.toIso8601String(),
@@ -102,6 +125,7 @@ class Icam365CloudSession {
       userId: (json['userId'] as num?)?.toInt() ?? 0,
       email: (json['email'] as String? ?? '').trim(),
       token: (json['token'] as String? ?? '').trim(),
+      accountPassword: json['accountPassword'] as String? ?? '',
       apiBaseUrl: (json['apiBaseUrl'] as String?)?.trim().isNotEmpty == true
           ? (json['apiBaseUrl'] as String).trim()
           : 'https://api-ea01.tange365.com',

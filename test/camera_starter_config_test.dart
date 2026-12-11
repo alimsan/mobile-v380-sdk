@@ -167,4 +167,69 @@ void main() {
     expect(synced.password, 'freshDevPassword');
     expect(synced.ip, '192.168.1.19'); // attached from starter preset
   });
+
+  test('Icam365CloudClient.refreshDeviceCredentials falls back to auto re-login when token expires', () async {
+    final fake = _FakeCloudRefreshClient();
+
+    // 1. Direct token works when !forceRelogin
+    final direct = await fake.refreshDeviceCredentials(
+      deviceUuid: 'DEV_A',
+      currentSession: const Icam365CloudSession(
+        email: 'user@example.com',
+        token: 'valid_token',
+        accountPassword: 'acc_password',
+      ),
+    );
+    expect(direct, isNotNull);
+    expect(direct!.password, 'pwd_from_token');
+    expect(direct.session, isNull);
+    expect(fake.loginCalls, 0);
+
+    // 2. Expired token -> automatic re-login + fresh device password
+    final relogged = await fake.refreshDeviceCredentials(
+      deviceUuid: 'DEV_A',
+      currentSession: const Icam365CloudSession(
+        email: 'user@example.com',
+        token: 'expired_token',
+        accountPassword: 'acc_password',
+      ),
+    );
+    expect(relogged, isNotNull);
+    expect(relogged!.password, 'pwd_after_relogin');
+    expect(relogged.session?.token, 'new_jwt_token');
+    expect(relogged.session?.accountPassword, 'acc_password');
+    expect(fake.loginCalls, 1);
+  });
+}
+
+class _FakeCloudRefreshClient extends Icam365CloudClient {
+  int loginCalls = 0;
+
+  @override
+  Future<Icam365CloudSession> login({
+    required String email,
+    required String password,
+  }) async {
+    loginCalls++;
+    return Icam365CloudSession(
+      userId: 99,
+      email: email,
+      token: 'new_jwt_token',
+      accountPassword: password,
+    );
+  }
+
+  @override
+  Future<({String password, String tgwebrtc2})?> fetchDeviceConnection({
+    required String token,
+    required String deviceUuid,
+  }) async {
+    if (token == 'expired_token') {
+      throw const Icam365CloudException('token expired', isAuthError: true);
+    }
+    if (token == 'new_jwt_token') {
+      return (password: 'pwd_after_relogin', tgwebrtc2: 'sig_after_relogin');
+    }
+    return (password: 'pwd_from_token', tgwebrtc2: 'sig_from_token');
+  }
 }

@@ -2,13 +2,19 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+import '../config/env_config.dart';
+import '../icam365/icam365_cloud_client.dart';
+import '../icam365/icam365_models.dart';
+import '../icam365/icam365_session_storage.dart';
 import '../icam365/icam365_stream_isolate.dart';
 import '../models/camera_config.dart';
 import '../models/stream_status.dart';
 import '../protocol/camera_stream_isolate.dart';
 import '../protocol/v380_commands.dart';
 import '../protocol/v380_stream_isolate.dart';
+import '../services/camera_storage_service.dart';
 import '../services/snapshot_service.dart';
+import '../services/thumbnail_frame_validator.dart';
 
 class CameraStreamController extends ChangeNotifier {
   CameraConfig _config;
@@ -32,6 +38,8 @@ class CameraStreamController extends ChangeNotifier {
   String? _openedRtspUrl;
   bool _configured = false;
   bool _disposed = false;
+  bool _retriedIcamAuth = false;
+  Uint8List? _firstRenderedJpeg;
   Timer? _renderWatchdog;
   Future<void> _playerOp = Future<void>.value();
 
@@ -63,6 +71,7 @@ class CameraStreamController extends ChangeNotifier {
   bool get isMuted => _muted;
   bool get isHd => _config.hdQuality;
   bool get isVideoRendered => _videoRendered;
+  Uint8List? get firstRenderedJpeg => _firstRenderedJpeg;
 
   double get _effectiveVolume => (_muted || _tempMuted) ? 0.0 : 100.0;
 
@@ -85,12 +94,13 @@ class CameraStreamController extends ChangeNotifier {
     if (platform is NativePlayer) {
       await platform.setProperty('profile', 'low-latency');
       await platform.setProperty('vd-lavc-show-all', 'no');
+      await platform.setProperty('vd-lavc-threads', '2');
       await platform.setProperty('cache', 'no');
       await platform.setProperty('untimed', 'yes');
       await platform.setProperty('demuxer-lavf-o', 'rtsp_transport=tcp');
-      await platform.setProperty('demuxer-lavf-probesize', '131072');
-      await platform.setProperty('demuxer-lavf-analyzeduration', '0.5');
-      await platform.setProperty('framedrop', 'decoder+vo');
+      await platform.setProperty('demuxer-lavf-probesize', '98304');
+      await platform.setProperty('demuxer-lavf-analyzeduration', '0.3');
+      await platform.setProperty('framedrop', 'vo');
     }
     await player.setVolume(_effectiveVolume);
   }
@@ -128,12 +138,12 @@ class CameraStreamController extends ChangeNotifier {
         return;
       }
 
-      int consecutiveVoConfigured = 0;
-      bool gatedForPostSurfaceIdr = false;
-      int gatedKeyframeSeq = 0;
-      final useCleanIdrGate = !_config.useCustomRtsp && _isolate != null;
+      int voReadyTicks = 0;
+      int nonGreyUniformTicks = 0;
+      int screenshotNullTicks = 0;
+      bool requestedFreshIdr = false;
 
-      for (int attempt = 0; attempt < 55; attempt++) {
+      for (int attempt = 0; attempt < 65; attempt++) {
         if (isStale()) return;
 
         final rect = videoController.rect.value;
@@ -141,7 +151,6 @@ class CameraStreamController extends ChangeNotifier {
 
         String currentVo = '';
         String voConfigured = '';
-        int frameNum = 0;
         try {
           currentVo = (await platform.getProperty(
             'current-vo',
@@ -153,67 +162,82 @@ class CameraStreamController extends ChangeNotifier {
             waitForInitialization: false,
           ))
               .trim();
-          final frameStr = await platform.getProperty(
-            'estimated-frame-number',
-            waitForInitialization: false,
-          );
-          frameNum = int.tryParse(frameStr.trim()) ?? 0;
         } catch (_) {}
 
         final voAttached =
             surfaceReady && currentVo.isNotEmpty && currentVo != 'null';
         final voReady = voAttached && voConfigured == 'yes';
-        if (voReady) {
-          consecutiveVoConfigured++;
-        } else {
-          consecutiveVoConfigured = 0;
+
+        if (!voReady) {
+          voReadyTicks = 0;
+          await Future<void>.delayed(const Duration(milliseconds: 120));
+          continue;
         }
 
-        if (useCleanIdrGate) {
-          if (voAttached && !gatedForPostSurfaceIdr) {
-            await Future<void>.delayed(const Duration(milliseconds: 150));
-            if (isStale()) return;
-            gatedForPostSurfaceIdr = true;
-            gatedKeyframeSeq = _status.keyframeSeq;
+        voReadyTicks++;
+
+        Uint8List? jpeg;
+        try {
+          jpeg = await player
+              .screenshot(format: 'image/jpeg')
+              .timeout(
+                const Duration(milliseconds: 1800),
+                onTimeout: () => null,
+              );
+        } catch (_) {
+          jpeg = null;
+        }
+        if (isStale()) return;
+
+        final visualStatus = await ThumbnailFrameValidator.classifyJpeg(jpeg);
+        if (isStale()) return;
+
+        if (visualStatus == FrameVisualStatus.validDetail) {
+          _firstRenderedJpeg = jpeg;
+          _videoRendered = true;
+          _renderWatchdog?.cancel();
+          debugPrint(
+            '[MPV][${_config.name}] first verified frame ready (vo=$currentVo, keySeq=${_status.keyframeSeq}, bytes=${jpeg?.length ?? 0})',
+          );
+          notifyListeners();
+          return;
+        }
+
+        if (visualStatus == FrameVisualStatus.flatGrey) {
+          nonGreyUniformTicks = 0;
+          screenshotNullTicks = 0;
+          if (!requestedFreshIdr &&
+              voReadyTicks >= 3 &&
+              !_config.useCustomRtsp) {
+            requestedFreshIdr = true;
             _isolate?.gateForFreshKeyframe();
-            debugPrint(
-              '[MPV][${_config.name}] surface attached (vo=$currentVo), waiting for clean IDR > seq=$gatedKeyframeSeq',
-            );
           }
-
-          final gotCleanIdr = gatedForPostSurfaceIdr &&
-              _status.keyframeSeq > gatedKeyframeSeq &&
-              voReady;
-          final fallbackReady = attempt >= 48 && voReady;
-          if (gotCleanIdr || fallbackReady) {
-            if (gotCleanIdr) {
-              await Future<void>.delayed(const Duration(milliseconds: 220));
-              if (isStale()) return;
-            }
-            debugPrint(
-              '[MPV][${_config.name}] first clean frame ready (vo=$currentVo, keySeq=${_status.keyframeSeq}, frame=$frameNum)',
-            );
+        } else if (visualStatus == FrameVisualStatus.flatDarkOrUniform) {
+          nonGreyUniformTicks++;
+          screenshotNullTicks = 0;
+          if (nonGreyUniformTicks >= 4) {
             _videoRendered = true;
             _renderWatchdog?.cancel();
+            debugPrint(
+              '[MPV][${_config.name}] uniform non-grey fallback ready (vo=$currentVo, keySeq=${_status.keyframeSeq})',
+            );
             notifyListeners();
             return;
           }
         } else {
-          final isFrameReady =
-              (voReady && (frameNum > 0 || consecutiveVoConfigured >= 2)) ||
-                  (attempt >= 38 && surfaceReady);
-          if (isFrameReady) {
-            debugPrint(
-              '[MPV][${_config.name}] first frame ready (vo=$currentVo, frame=$frameNum)',
-            );
+          screenshotNullTicks++;
+          if (voReadyTicks >= 2 && screenshotNullTicks >= 2) {
             _videoRendered = true;
             _renderWatchdog?.cancel();
+            debugPrint(
+              '[MPV][${_config.name}] headless vo fallback ready (vo=$currentVo, keySeq=${_status.keyframeSeq})',
+            );
             notifyListeners();
             return;
           }
         }
 
-        await Future<void>.delayed(const Duration(milliseconds: 150));
+        await Future<void>.delayed(const Duration(milliseconds: 300));
       }
     } finally {
       if (token == _renderProbeToken) {
@@ -274,11 +298,88 @@ class CameraStreamController extends ChangeNotifier {
     });
   }
 
-  Future<void> start() async {
+  Future<bool> _refreshIcamCredentialsIfNeeded({
+    bool forceRelogin = false,
+  }) async {
+    if (!_config.isIcam365 || _config.cloudDeviceId.trim().isEmpty) {
+      return false;
+    }
+    try {
+      final storage = Icam365SessionStorage();
+      final env = EnvConfig.icam365Config();
+      Icam365CloudSession? session = await storage.loadSession();
+      if (session == null && env.hasToken) {
+        session = Icam365CloudSession(
+          email: env.email,
+          token: env.token,
+          accountPassword: env.password,
+          apiBaseUrl: env.apiBaseUrl,
+          openApiBaseUrl: env.openApiBaseUrl,
+        );
+      }
+
+      final client = Icam365CloudClient(
+        apiBaseUrl: session?.apiBaseUrl ?? env.apiBaseUrl,
+        openApiBaseUrl: session?.openApiBaseUrl ?? env.openApiBaseUrl,
+        timeout: const Duration(milliseconds: 2200),
+      );
+      final refreshed = await client
+          .refreshDeviceCredentials(
+            deviceUuid: _config.cloudDeviceId,
+            currentSession: session,
+            fallbackEmail: env.email,
+            fallbackPassword: env.password,
+            forceRelogin: forceRelogin,
+          )
+          .timeout(const Duration(milliseconds: 2500));
+
+      if (refreshed == null) return false;
+      if (refreshed.session != null) {
+        await storage.saveSession(refreshed.session!);
+      }
+
+      final nextPwd = refreshed.password.isNotEmpty
+          ? refreshed.password
+          : _config.password;
+      final nextSig = refreshed.tgwebrtc2.isNotEmpty
+          ? refreshed.tgwebrtc2
+          : _config.cloudSignalConfig;
+      final changed = nextPwd != _config.password ||
+          nextSig != _config.cloudSignalConfig;
+      if (changed) {
+        _config = _config.copyWith(
+          password: nextPwd,
+          cloudSignalConfig: nextSig,
+        );
+        final camStorage = CameraStorageService();
+        final allCams = await camStorage.loadCameras();
+        final idx = allCams.indexWhere(
+          (c) =>
+              c.id == _config.id ||
+              (c.isIcam365 && c.cloudDeviceId == _config.cloudDeviceId),
+        );
+        if (idx >= 0) {
+          allCams[idx] = allCams[idx].copyWith(
+            password: nextPwd,
+            cloudSignalConfig: nextSig,
+          );
+          await camStorage.saveCameras(allCams);
+        }
+        if (!_disposed) notifyListeners();
+      }
+      return changed || refreshed.session != null;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> start({bool resetAuthRetry = true}) async {
     if (_disposed) return;
+    if (resetAuthRetry) _retriedIcamAuth = false;
     await stop();
     _openedRtspUrl = null;
     _videoRendered = false;
+    _firstRenderedJpeg = null;
     _renderProbeToken++;
     _probingFirstFrame = false;
 
@@ -298,6 +399,12 @@ class CameraStreamController extends ChangeNotifier {
       await _enqueuePlayerOp(() async {
         await player.open(Media(url), play: true);
         await player.setVolume(_effectiveVolume);
+        if (!_disposed &&
+            _openedRtspUrl == url &&
+            !_videoRendered &&
+            !_probingFirstFrame) {
+          unawaited(_waitForFirstRenderedFrame(url));
+        }
       });
       return;
     }
@@ -307,6 +414,11 @@ class CameraStreamController extends ChangeNotifier {
       message: 'Menghubungkan ke kamera...',
     );
     notifyListeners();
+
+    if (_config.isIcam365) {
+      await _refreshIcamCredentialsIfNeeded();
+      if (_disposed) return;
+    }
 
     final CameraStreamIsolate isolate = _config.isIcam365
         ? Icam365StreamIsolate()
@@ -319,6 +431,29 @@ class CameraStreamController extends ChangeNotifier {
           '[V380][${_config.name}] ${nextStatus.phase.name}: ${nextStatus.message} (${nextStatus.rtspUrl ?? ''})',
         );
       }
+      if (nextStatus.phase == StreamPhase.authError &&
+          _config.isIcam365 &&
+          !_retriedIcamAuth) {
+        _retriedIcamAuth = true;
+        _status = const StreamStatus(
+          phase: StreamPhase.authenticating,
+          message: 'Menyegarkan kredensial iCam365...',
+        );
+        notifyListeners();
+        () async {
+          final updated = await _refreshIcamCredentialsIfNeeded(
+            forceRelogin: true,
+          );
+          if (_disposed) return;
+          if (updated) {
+            await start(resetAuthRetry: false);
+          } else {
+            _status = nextStatus;
+            notifyListeners();
+          }
+        }();
+        return;
+      }
       _status = nextStatus;
 
       if (nextStatus.phase == StreamPhase.streaming &&
@@ -327,6 +462,7 @@ class CameraStreamController extends ChangeNotifier {
         final url = nextStatus.rtspUrl!;
         _openedRtspUrl = url;
         _videoRendered = false;
+        _firstRenderedJpeg = null;
         _startRenderWatchdog(url);
         notifyListeners();
         _enqueuePlayerOp(() async {
@@ -335,12 +471,19 @@ class CameraStreamController extends ChangeNotifier {
           if (_disposed || _openedRtspUrl != url) return;
           await player.open(Media(url), play: true);
           await player.setVolume(_effectiveVolume);
+          if (!_disposed &&
+              _openedRtspUrl == url &&
+              !_videoRendered &&
+              !_probingFirstFrame) {
+            unawaited(_waitForFirstRenderedFrame(url));
+          }
         });
       } else if (nextStatus.phase == StreamPhase.reconnecting ||
           nextStatus.phase == StreamPhase.authenticating) {
         final hadOpened = _openedRtspUrl != null;
         _openedRtspUrl = null;
         _videoRendered = false;
+        _firstRenderedJpeg = null;
         _renderProbeToken++;
         _probingFirstFrame = false;
         _renderWatchdog?.cancel();
@@ -395,16 +538,25 @@ class CameraStreamController extends ChangeNotifier {
 
   Future<void> toggleQuality() async {
     _config = _config.copyWith(hdQuality: !_config.hdQuality);
+    if (!_config.isIcam365) {
+      await start();
+      return;
+    }
     _openedRtspUrl = null;
     _videoRendered = false;
+    _firstRenderedJpeg = null;
     _renderProbeToken++;
     _probingFirstFrame = false;
     _renderWatchdog?.cancel();
+    _status = _status.copyWith(
+      phase: StreamPhase.buffering,
+      message: _config.hdQuality ? 'Beralih ke HD...' : 'Beralih ke SD...',
+    );
+    notifyListeners();
     await _enqueuePlayerOp(() async {
       await player.stop();
     });
     _isolate?.setQuality(_config.hdQuality);
-    notifyListeners();
   }
 
   void sendControl(V380ControlCommand command) {
@@ -414,7 +566,9 @@ class CameraStreamController extends ChangeNotifier {
   Future<Uint8List?> captureJpegBytes() async {
     if (_disposed) return null;
     try {
-      final bytes = await player.screenshot(format: 'image/jpeg');
+      final bytes = await player
+          .screenshot(format: 'image/jpeg')
+          .timeout(const Duration(seconds: 3), onTimeout: () => null);
       if (bytes == null || bytes.isEmpty) return null;
       return bytes;
     } catch (_) {
@@ -435,6 +589,7 @@ class CameraStreamController extends ChangeNotifier {
     _probingFirstFrame = false;
     _openedRtspUrl = null;
     _videoRendered = false;
+    _firstRenderedJpeg = null;
     await _statusSub?.cancel();
     _statusSub = null;
     await _isolate?.dispose();

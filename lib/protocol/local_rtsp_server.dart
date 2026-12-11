@@ -7,6 +7,9 @@ import '../models/frame_data.dart';
 import 'v380_nal_parser.dart';
 
 class LocalRtspServer {
+  static const int maxGopFrames = 60;
+
+  final bool includeAudioInSdp;
   ServerSocket? _server;
   int _port = 0;
   bool _running = false;
@@ -17,10 +20,13 @@ class LocalRtspServer {
   Uint8List? _cachedSps;
   Uint8List? _cachedPps;
   FrameData? _lastKeyframe;
+  final List<FrameData> _gopFrames = [];
   int _width = 0;
   int _height = 0;
   int _streamGeneration = 1;
   int _keyframeSeq = 0;
+
+  LocalRtspServer({this.includeAudioInSdp = true});
 
   void setDimensions(int width, int height) {
     if (width > 0 && height > 0) {
@@ -31,6 +37,8 @@ class LocalRtspServer {
 
   int get port => _port;
   int get keyframeSeq => _keyframeSeq;
+  Uint8List? get cachedSps =>
+      _cachedSps == null ? null : Uint8List.fromList(_cachedSps!);
   bool get hasPlayingSession => _sessions.any((s) => s._playing);
   String get rtspUrl => 'rtsp://127.0.0.1:$_port/live/$_streamGeneration';
   VideoCodec get codec => _codec;
@@ -54,6 +62,7 @@ class LocalRtspServer {
     _cachedSps = null;
     _cachedPps = null;
     _lastKeyframe = null;
+    _gopFrames.clear();
     _width = 0;
     _height = 0;
     _keyframeSeq = 0;
@@ -94,11 +103,16 @@ class LocalRtspServer {
     }
     final activeCodec =
         frame.codec != VideoCodec.unknown ? frame.codec : _codec;
-    _cacheParamSets(frame.payload, activeCodec);
     final isIdr = V380NalParser.hasIdrSlice(frame.payload, activeCodec);
+    _cacheParamSets(frame.payload, activeCodec, forceUpdate: isIdr);
     if (isIdr) {
       _lastKeyframe = frame;
       _keyframeSeq++;
+      _gopFrames
+        ..clear()
+        ..add(frame);
+    } else if (_gopFrames.isNotEmpty && _gopFrames.length < maxGopFrames) {
+      _gopFrames.add(frame);
     }
 
     for (final s in _sessions.toList()) {
@@ -107,27 +121,44 @@ class LocalRtspServer {
   }
 
   void pushAudio(FrameData frame) {
-    if (!_running) return;
+    if (!_running || !includeAudioInSdp) return;
     for (final s in _sessions.toList()) {
       s.pushAudio(frame);
     }
   }
 
-  void _cacheParamSets(Uint8List payload, VideoCodec codec) {
+  void _cacheParamSets(
+    Uint8List payload,
+    VideoCodec codec, {
+    bool forceUpdate = false,
+  }) {
     if (codec == VideoCodec.h265) {
-      if (_cachedVps != null && _cachedSps != null && _cachedPps != null) {
+      if (!forceUpdate &&
+          _cachedVps != null &&
+          _cachedSps != null &&
+          _cachedPps != null) {
         return;
       }
       for (final nal in V380NalParser.parseNals(payload, VideoCodec.h265)) {
-        if (nal.nalType == 32 && _cachedVps == null) _cachedVps = nal.bytes;
-        if (nal.nalType == 33 && _cachedSps == null) _cachedSps = nal.bytes;
-        if (nal.nalType == 34 && _cachedPps == null) _cachedPps = nal.bytes;
+        if (nal.nalType == 32 && (forceUpdate || _cachedVps == null)) {
+          _cachedVps = nal.bytes;
+        }
+        if (nal.nalType == 33 && (forceUpdate || _cachedSps == null)) {
+          _cachedSps = nal.bytes;
+        }
+        if (nal.nalType == 34 && (forceUpdate || _cachedPps == null)) {
+          _cachedPps = nal.bytes;
+        }
       }
     } else if (codec == VideoCodec.h264) {
-      if (_cachedSps != null && _cachedPps != null) return;
+      if (!forceUpdate && _cachedSps != null && _cachedPps != null) return;
       for (final nal in V380NalParser.parseNals(payload, VideoCodec.h264)) {
-        if (nal.nalType == 7 && _cachedSps == null) _cachedSps = nal.bytes;
-        if (nal.nalType == 8 && _cachedPps == null) _cachedPps = nal.bytes;
+        if (nal.nalType == 7 && (forceUpdate || _cachedSps == null)) {
+          _cachedSps = nal.bytes;
+        }
+        if (nal.nalType == 8 && (forceUpdate || _cachedPps == null)) {
+          _cachedPps = nal.bytes;
+        }
       }
     }
   }
@@ -177,11 +208,13 @@ class LocalRtspServer {
     if (_width > 0 && _height > 0) {
       sb.write('a=framesize:96 $_width-$_height\r\n');
     }
-    sb
-      ..write('a=control:trackID=0\r\n')
-      ..write('m=audio 0 RTP/AVP 8\r\n')
-      ..write('a=rtpmap:8 PCMA/8000/1\r\n')
-      ..write('a=control:trackID=1\r\n');
+    sb.write('a=control:trackID=0\r\n');
+    if (includeAudioInSdp) {
+      sb
+        ..write('m=audio 0 RTP/AVP 8\r\n')
+        ..write('a=rtpmap:8 PCMA/8000/1\r\n')
+        ..write('a=control:trackID=1\r\n');
+    }
     return sb.toString();
   }
 
@@ -191,6 +224,8 @@ class LocalRtspServer {
 
   Future<void> dispose() async {
     _running = false;
+    _gopFrames.clear();
+    _lastKeyframe = null;
     for (final s in _sessions.toList()) {
       s.close();
     }
@@ -209,6 +244,7 @@ class _RtspSession {
 
   bool _alive = true;
   bool _playing = false;
+  bool _audioSetup = false;
   bool _waitingForKeyframe = true;
   int _videoCh = 0;
   int _audioCh = 2;
@@ -228,6 +264,7 @@ class _RtspSession {
   }
 
   void start() {
+    _socket.done.catchError((_) {});
     _sub = _socket.listen(
       (Uint8List data) {
         if (!_alive) return;
@@ -294,6 +331,7 @@ class _RtspSession {
         }
         if (isAudio) {
           _audioCh = ch;
+          _audioSetup = true;
         } else {
           _videoCh = ch;
         }
@@ -304,14 +342,25 @@ class _RtspSession {
       case 'PLAY':
         final baseUrl =
             url.endsWith('/') ? url.substring(0, url.length - 1) : url;
+        final rtpInfo = _server.includeAudioInSdp
+            ? 'RTP-Info: url=$baseUrl/trackID=0;seq=$_videoSeq,url=$baseUrl/trackID=1;seq=$_audioSeq'
+            : 'RTP-Info: url=$baseUrl/trackID=0;seq=$_videoSeq';
         _reply(cseq, [
           'Session: 1',
-          'RTP-Info: url=$baseUrl/trackID=0;seq=$_videoSeq,url=$baseUrl/trackID=1;seq=$_audioSeq',
+          rtpInfo,
         ]);
         _playing = true;
-        final cached = _server._lastKeyframe;
-        if (cached != null) {
-          pushVideo(cached, _server.codec, isIdr: true);
+        _waitingForKeyframe = false;
+        if (_server._gopFrames.isNotEmpty) {
+          final snapshot = List<FrameData>.from(_server._gopFrames);
+          for (int i = 0; i < snapshot.length; i++) {
+            pushVideo(snapshot[i], _server.codec, isIdr: i == 0);
+          }
+        } else {
+          final cached = _server._lastKeyframe;
+          if (cached != null) {
+            pushVideo(cached, _server.codec, isIdr: true);
+          }
         }
       case 'GET_PARAMETER':
       case 'PAUSE':
@@ -501,7 +550,9 @@ class _RtspSession {
   }
 
   void pushAudio(FrameData frame) {
-    if (!_playing || !_alive) return;
+    if (!_playing || !_alive || !_server.includeAudioInSdp || !_audioSetup) {
+      return;
+    }
     int rts = frame.timestamp > 0
         ? (frame.timestamp * 8) & 0xFFFFFFFF
         : _generatedAudioTs;

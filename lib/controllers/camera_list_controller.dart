@@ -163,6 +163,32 @@ class CameraListController extends ChangeNotifier {
     try {
       await _syncIcam365Internal(token);
       return null;
+    } on Icam365CloudException catch (e) {
+      if (e.isAuthError) {
+        final email = (_cloudSession?.email.isNotEmpty == true)
+            ? _cloudSession!.email
+            : _icamEnv.email;
+        final pwd = (_cloudSession?.accountPassword.isNotEmpty == true)
+            ? _cloudSession!.accountPassword
+            : _icamEnv.password;
+        if (email.isNotEmpty && pwd.isNotEmpty) {
+          try {
+            final newSession = await _cloudClient.login(
+              email: email,
+              password: pwd,
+            );
+            _cloudSession = newSession;
+            await _icamSessionStorage.saveSession(newSession);
+            await _syncIcam365Internal(newSession.token);
+            return null;
+          } catch (reloginErr) {
+            _cloudError = reloginErr.toString();
+            return _cloudError;
+          }
+        }
+      }
+      _cloudError = e.toString();
+      return _cloudError;
     } catch (e) {
       _cloudError = e.toString();
       return _cloudError;

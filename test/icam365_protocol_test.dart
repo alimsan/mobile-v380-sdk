@@ -219,4 +219,61 @@ void main() {
     expect(bd.getUint32(4, Endian.little), largePayload.length);
     expect(plain.sublist(8), largePayload);
   });
+
+  test('TangeSctpEngine emits RFC 4960 SACK Gap Ack Blocks, duplicate TSNs, and HEARTBEAT-ACK', () {
+    final key16 = Uint8List.fromList(List<int>.generate(16, (i) => (i + 5) & 0xFF));
+    final tx = TangeSctpEngine(initialTxTsn: 1000, initialRxCumTsn: 999);
+    final rx = TangeSctpEngine(initialTxTsn: 1000, initialRxCumTsn: 999);
+
+    // Prepare TSN 1000..1005
+    final pkts = tx.buildDcepOpenPackets(channelCount: 6); // TSN 1000..1005
+
+    // Receive 1000, skip 1001, receive 1002 & 1003, skip 1004, receive 1005, plus dup 1000
+    rx.ingestPacket(pkts[0], key16); // cumTsn=1000
+    rx.ingestPacket(pkts[2], key16); // TSN 1002
+    rx.ingestPacket(pkts[3], key16); // TSN 1003
+    rx.ingestPacket(pkts[5], key16); // TSN 1005
+    rx.ingestPacket(pkts[0], key16); // duplicate TSN 1000
+
+    final sackPkt = rx.buildSackPacket();
+    final bd = ByteData.sublistView(sackPkt);
+    // SCTP hdr 12B -> SACK chunk at offset 12
+    expect(sackPkt[12], 3); // SACK
+    expect(bd.getUint16(14, Endian.big), 16 + 2 * 4 + 1 * 4);
+    expect(bd.getUint32(16, Endian.big), 1000); // cumTsn
+    expect(bd.getUint32(20, Endian.big), 262144); // advertisedRwnd
+    expect(bd.getUint16(24, Endian.big), 2); // numGapAckBlocks
+    expect(bd.getUint16(26, Endian.big), 1); // numDupTsns
+    expect(bd.getUint16(28, Endian.big), 2); // gap 1 start (1002-1000)
+    expect(bd.getUint16(30, Endian.big), 3); // gap 1 end (1003-1000)
+    expect(bd.getUint16(32, Endian.big), 5); // gap 2 start (1005-1000)
+    expect(bd.getUint16(34, Endian.big), 5); // gap 2 end (1005-1000)
+    expect(bd.getUint32(36, Endian.big), 1000); // dup TSN 1000
+
+    // Test HEARTBEAT -> HEARTBEAT-ACK
+    final hbChunk = Uint8List.fromList([
+      4, 0, 0, 12, // type=4 (HEARTBEAT), flags=0, len=12
+      0xDE, 0xAD, 0xBE, 0xEF, 0x11, 0x22, 0x33, 0x44,
+    ]);
+    final hbPkt = TangeSctpEngine.buildSctpPacket([hbChunk]);
+    final hbRes = rx.ingestPacket(hbPkt, key16);
+    expect(hbRes.controlResponses.length, 1);
+    final ackPkt = hbRes.controlResponses[0];
+    expect(ackPkt[12], 5); // HEARTBEAT-ACK
+    expect(ackPkt.sublist(16, 24), hbChunk.sublist(4, 12));
+  });
+
+  test('Icam365CloudSession serializes accountPassword cleanly in local storage JSON', () {
+    const session = Icam365CloudSession(
+      userId: 77,
+      email: 'user@example.com',
+      token: 'tok_abc',
+      accountPassword: 'local_stored_pwd',
+    );
+    final restored = Icam365CloudSession.fromJson(session.toJson());
+    expect(restored.userId, 77);
+    expect(restored.email, 'user@example.com');
+    expect(restored.token, 'tok_abc');
+    expect(restored.accountPassword, 'local_stored_pwd');
+  });
 }

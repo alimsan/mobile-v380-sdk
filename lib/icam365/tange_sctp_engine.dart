@@ -63,6 +63,7 @@ class TangeSctpEngine {
   int _cumTsnIn;
   final Map<int, _RxChunk> _rxReorder = <int, _RxChunk>{};
   final Map<int, BytesBuilder> _partialBySid = <int, BytesBuilder>{};
+  final List<int> _dupTsns = <int>[];
 
   TangeSctpEngine({
     int initialTxTsn = 1000,
@@ -103,22 +104,80 @@ class TangeSctpEngine {
     return packet;
   }
 
-  static Uint8List buildSackChunk(int cumTsn, {int advertisedRwnd = 131072}) {
-    final chunk = Uint8List(16);
+  static Uint8List buildSackChunk(
+    int cumTsn, {
+    List<(int, int)> gapAckBlocks = const [],
+    List<int> duplicateTsns = const [],
+    int advertisedRwnd = 262144,
+  }) {
+    final chunkLen = 16 + gapAckBlocks.length * 4 + duplicateTsns.length * 4;
+    final chunk = Uint8List(chunkLen);
     final bd = ByteData.sublistView(chunk);
     chunk[0] = 3; // SACK
     chunk[1] = 0;
-    bd.setUint16(2, 16, Endian.big);
+    bd.setUint16(2, chunkLen, Endian.big);
     bd.setUint32(4, cumTsn, Endian.big);
     bd.setUint32(8, advertisedRwnd, Endian.big);
-    bd.setUint16(12, 0, Endian.big);
-    bd.setUint16(14, 0, Endian.big);
+    bd.setUint16(12, gapAckBlocks.length, Endian.big);
+    bd.setUint16(14, duplicateTsns.length, Endian.big);
+    int off = 16;
+    for (final (start, end) in gapAckBlocks) {
+      bd.setUint16(off, start & 0xFFFF, Endian.big);
+      bd.setUint16(off + 2, end & 0xFFFF, Endian.big);
+      off += 4;
+    }
+    for (final dup in duplicateTsns) {
+      bd.setUint32(off, dup & 0xFFFFFFFF, Endian.big);
+      off += 4;
+    }
     return chunk;
   }
 
-  Uint8List buildSackPacket({int advertisedRwnd = 131072}) {
+  List<(int, int)> _computeGapAckBlocks() {
+    if (_rxReorder.isEmpty) return const [];
+    final diffs = <int>[];
+    for (final tsn in _rxReorder.keys) {
+      final d = tsn - _cumTsnIn;
+      if (d >= 1 && d <= 0xFFFF) {
+        diffs.add(d);
+      }
+    }
+    if (diffs.isEmpty) return const [];
+    diffs.sort();
+
+    final blocks = <(int, int)>[];
+    int start = diffs[0];
+    int end = diffs[0];
+    for (int i = 1; i < diffs.length; i++) {
+      final d = diffs[i];
+      if (d == end + 1) {
+        end = d;
+      } else {
+        blocks.add((start, end));
+        if (blocks.length >= 32) break;
+        start = d;
+        end = d;
+      }
+    }
+    if (blocks.length < 32) {
+      blocks.add((start, end));
+    }
+    return blocks;
+  }
+
+  Uint8List buildSackPacket({int advertisedRwnd = 262144}) {
+    final gaps = _computeGapAckBlocks();
+    final dups = _dupTsns.isEmpty
+        ? const <int>[]
+        : List<int>.from(_dupTsns.take(16));
+    _dupTsns.clear();
     return buildSctpPacket([
-      buildSackChunk(_cumTsnIn, advertisedRwnd: advertisedRwnd),
+      buildSackChunk(
+        _cumTsnIn,
+        gapAckBlocks: gaps,
+        duplicateTsns: dups,
+        advertisedRwnd: advertisedRwnd,
+      ),
     ]);
   }
 
@@ -264,15 +323,25 @@ class TangeSctpEngine {
     return out;
   }
 
-  /// Mem-parse 1 paket SCTP, menyusun ulang urutan TSN & fragmentasi, lalu mendekripsi PPID=53.
-  ({List<DecryptedSctpMessage> messages, bool receivedData}) ingestPacket(
+  /// Mem-parse 1 paket SCTP, menyusun ulang urutan TSN & fragmentasi,
+  /// membalas HEARTBEAT -> HEARTBEAT-ACK, lalu mendekripsi PPID=53.
+  ({
+    List<DecryptedSctpMessage> messages,
+    bool receivedData,
+    List<Uint8List> controlResponses,
+  }) ingestPacket(
     Uint8List packet,
     Uint8List key16,
   ) {
     final messages = <DecryptedSctpMessage>[];
+    final controlResponses = <Uint8List>[];
     bool receivedData = false;
     if (!isSctpPacket(packet)) {
-      return (messages: messages, receivedData: false);
+      return (
+        messages: messages,
+        receivedData: false,
+        controlResponses: controlResponses,
+      );
     }
 
     int pos = 12;
@@ -301,15 +370,27 @@ class TangeSctpEngine {
             ppid: ppid,
             payload: payload,
           );
+        } else if (tsn <= _cumTsnIn || _rxReorder.containsKey(tsn)) {
+          if (_dupTsns.length < 16) {
+            _dupTsns.add(tsn);
+          }
         }
+      } else if (chunkType == 4) {
+        // HEARTBEAT -> HEARTBEAT-ACK (chunkType=5) dengan payload persis sama.
+        final pad = (4 - (chunkLen % 4)) % 4;
+        final ackChunk = Uint8List(chunkLen + pad);
+        ackChunk[0] = 5;
+        ackChunk[1] = chunkFlags;
+        ackChunk.setRange(2, chunkLen, packet, pos + 2);
+        controlResponses.add(buildSctpPacket([ackChunk]));
       }
       pos += (chunkLen + 3) & ~3;
     }
 
-    // Jika terjadi packet loss berat pada UDP (> 96 paket tertinggal), pulihkan jendela TSN.
-    if (_rxReorder.length > 96) {
+    // Jika terjadi packet loss berat berkepanjangan pada UDP (> 512 paket tertinggal), pulihkan jendela TSN.
+    if (_rxReorder.length > 512) {
       final sorted = _rxReorder.keys.toList()..sort();
-      final skipTo = sorted[sorted.length - 64];
+      final skipTo = sorted[sorted.length - 256];
       _rxReorder.removeWhere((k, _) => k < skipTo);
       _cumTsnIn = skipTo - 1;
       _partialBySid.clear();
@@ -352,6 +433,10 @@ class TangeSctpEngine {
       }
     }
 
-    return (messages: messages, receivedData: receivedData);
+    return (
+      messages: messages,
+      receivedData: receivedData,
+      controlResponses: controlResponses,
+    );
   }
 }

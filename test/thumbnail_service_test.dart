@@ -119,5 +119,66 @@ void main() {
       }
       expect(ThumbnailFrameValidator.hasVisualDetail(daylight), isTrue);
     });
+
+    test('classifies empty, flatGrey, flatDarkOrUniform, and validDetail frames accurately', () {
+      expect(
+        ThumbnailFrameValidator.classifyRgba(Uint8List(0)),
+        FrameVisualStatus.invalid,
+      );
+
+      expect(
+        ThumbnailFrameValidator.classifyRgba(solidRgba(32, 18, 128, 128, 128)),
+        FrameVisualStatus.flatGrey,
+      );
+
+      final faintGrey = solidRgba(32, 18, 128, 128, 128);
+      for (int i = 0; i < 32 * 18; i++) {
+        final v = 128 + ((i % 3) - 1) * 4;
+        faintGrey[i * 4] = v;
+        faintGrey[i * 4 + 1] = v;
+        faintGrey[i * 4 + 2] = v;
+      }
+      expect(
+        ThumbnailFrameValidator.classifyRgba(faintGrey),
+        FrameVisualStatus.flatGrey,
+      );
+
+      expect(
+        ThumbnailFrameValidator.classifyRgba(solidRgba(32, 18, 0, 0, 0)),
+        FrameVisualStatus.flatDarkOrUniform,
+      );
+      expect(
+        ThumbnailFrameValidator.classifyRgba(solidRgba(32, 18, 240, 240, 240)),
+        FrameVisualStatus.flatDarkOrUniform,
+      );
+
+      final nightIr = solidRgba(32, 18, 16, 16, 16);
+      for (int i = 0; i < 32 * 18; i++) {
+        if (i % 4 == 0 || (i >= 60 && i <= 150)) {
+          nightIr[i * 4] = 175;
+          nightIr[i * 4 + 1] = 175;
+          nightIr[i * 4 + 2] = 175;
+        }
+      }
+      expect(
+        ThumbnailFrameValidator.classifyRgba(nightIr),
+        FrameVisualStatus.validDetail,
+      );
+
+      final daylight = Uint8List(32 * 18 * 4);
+      for (int y = 0; y < 18; y++) {
+        for (int x = 0; x < 32; x++) {
+          final off = (y * 32 + x) * 4;
+          daylight[off] = (x * 7 + y * 5) & 0xFF;
+          daylight[off + 1] = (40 + y * 10) & 0xFF;
+          daylight[off + 2] = (200 - x * 5) & 0xFF;
+          daylight[off + 3] = 255;
+        }
+      }
+      expect(
+        ThumbnailFrameValidator.classifyRgba(daylight),
+        FrameVisualStatus.validDetail,
+      );
+    });
   });
 }

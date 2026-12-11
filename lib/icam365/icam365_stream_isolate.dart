@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:isolate';
+import 'dart:typed_data';
 import '../models/camera_config.dart';
 import '../models/frame_data.dart';
 import '../models/stream_status.dart';
 import '../protocol/camera_stream_isolate.dart';
 import '../protocol/local_rtsp_server.dart';
 import '../protocol/v380_commands.dart';
+import '../protocol/v380_nal_parser.dart';
 import 'icam365_stream_client.dart';
 
 class Icam365StreamIsolate implements CameraStreamIsolate {
@@ -127,7 +129,7 @@ Future<void> _icamIsolateEntry(Map<String, dynamic> args) async {
   final cmdPort = ReceivePort();
   replyPort.send(cmdPort.sendPort);
 
-  final rtspServer = LocalRtspServer();
+  final rtspServer = LocalRtspServer(includeAudioInSdp: false);
   await rtspServer.start();
 
   bool stopped = false;
@@ -160,6 +162,7 @@ Future<void> _icamIsolateEntry(Map<String, dynamic> args) async {
   }
 
   Completer<void>? disconnectCompleter;
+  void Function(bool hd)? onQualitySwitch;
 
     cmdPort.listen((dynamic msg) async {
       if (msg is! Map<String, dynamic>) return;
@@ -178,8 +181,12 @@ Future<void> _icamIsolateEntry(Map<String, dynamic> args) async {
           }
         case 'quality':
           hdQuality = msg['hd'] as bool? ?? true;
-          rtspServer.resetForReconnect();
-          activeClient?.setQuality(hdQuality);
+          final switchHandler = onQualitySwitch;
+          if (switchHandler != null) {
+            switchHandler(hdQuality);
+          } else {
+            activeClient?.setQuality(hdQuality);
+          }
         case 'reconnect':
           await activeClient?.stop();
           final dc = disconnectCompleter;
@@ -209,12 +216,31 @@ Future<void> _icamIsolateEntry(Map<String, dynamic> args) async {
     ActiveRoute currentRoute = ActiveRoute.none;
     String currentRelayIp = '';
     int lastEmittedKeyframeSeq = 0;
+    Uint8List? previousSpsBeforeSwitch;
+    DateTime? qualitySwitchRequestedAt;
+
+    onQualitySwitch = (bool hd) {
+      previousSpsBeforeSwitch = rtspServer.cachedSps;
+      qualitySwitchRequestedAt = DateTime.now();
+      rtspServer.resetForReconnect();
+      rtspAnnounced = false;
+      streamingStarted = false;
+      lastEmittedKeyframeSeq = 0;
+      activeClient?.setQuality(hd);
+      emitStatus(
+        phase: StreamPhase.buffering,
+        message: hd ? 'Beralih ke HD...' : 'Beralih ke SD...',
+        activeRoute: currentRoute,
+        activeRelayIp: currentRelayIp,
+      );
+    };
 
     final client = Icam365StreamClient(
       deviceUuid: cloudDeviceId,
       devicePassword: password,
       cloudSignalConfig: cloudSignalConfig,
       hdQuality: hdQuality,
+      progressiveHdUpgrade: false,
       connectionMode: mode,
       onTransportReady: (route, relayIp) {
         currentRoute = route;
@@ -230,6 +256,21 @@ Future<void> _icamIsolateEntry(Map<String, dynamic> args) async {
       },
       onVideoFrame: (frame) {
         if (stopped) return;
+        final switchAt = qualitySwitchRequestedAt;
+        if (switchAt != null) {
+          final isIdr = V380NalParser.hasIdrSlice(frame.payload, frame.codec);
+          if (!isIdr) return;
+          final nextSps = _extractSpsBytes(frame.payload, frame.codec);
+          final elapsedMs = DateTime.now().difference(switchAt).inMilliseconds;
+          if (previousSpsBeforeSwitch != null &&
+              nextSps != null &&
+              _bytesEqual(previousSpsBeforeSwitch, nextSps) &&
+              elapsedMs < 1800) {
+            return;
+          }
+          qualitySwitchRequestedAt = null;
+          previousSpsBeforeSwitch = null;
+        }
         rtspServer.pushVideo(frame);
         if (!rtspAnnounced && rtspServer.isReady) {
           rtspAnnounced = true;
@@ -281,11 +322,13 @@ Future<void> _icamIsolateEntry(Map<String, dynamic> args) async {
     activeClient = client;
     final ok = await client.connectAndStream();
     if (!ok || fatalAuthError || stopped) {
+      onQualitySwitch = null;
       await client.stop();
       activeClient = null;
       if (fatalAuthError || stopped) break;
     } else {
       await disconnectCompleter.future;
+      onQualitySwitch = null;
       await client.stop();
       activeClient = null;
       if (fatalAuthError || stopped) break;
@@ -301,4 +344,23 @@ Future<void> _icamIsolateEntry(Map<String, dynamic> args) async {
 
   await rtspServer.dispose();
   cmdPort.close();
+}
+
+Uint8List? _extractSpsBytes(Uint8List payload, VideoCodec codec) {
+  final targetType = codec == VideoCodec.h265 ? 33 : 7;
+  for (final nal in V380NalParser.parseNals(payload, codec)) {
+    if (nal.nalType == targetType) {
+      return nal.bytes;
+    }
+  }
+  return null;
+}
+
+bool _bytesEqual(Uint8List? a, Uint8List? b) {
+  if (a == null || b == null) return false;
+  if (a.length != b.length) return false;
+  for (int i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
 }

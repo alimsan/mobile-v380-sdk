@@ -80,10 +80,69 @@ class Icam365CloudClient {
           ? (data['email'] as String).trim()
           : trimmedEmail,
       token: token,
+      accountPassword: password,
       apiBaseUrl: apiBaseUrl,
       openApiBaseUrl: openApiBaseUrl,
       updatedAt: DateTime.now(),
     );
+  }
+
+  /// Menyegarkan password device & `tgwebrtc2` dari `/v2/device/connection`.
+  /// Jika token kedaluwarsa (atau `forceRelogin`), otomatis login ulang memakai kredensial tersimpan.
+  Future<({String password, String tgwebrtc2, Icam365CloudSession? session})?>
+      refreshDeviceCredentials({
+    required String deviceUuid,
+    Icam365CloudSession? currentSession,
+    String fallbackEmail = '',
+    String fallbackPassword = '',
+    bool forceRelogin = false,
+  }) async {
+    final cleanUuid = deviceUuid.trim();
+    if (cleanUuid.isEmpty) return null;
+
+    final existingToken = currentSession?.token.trim() ?? '';
+    if (!forceRelogin && existingToken.isNotEmpty) {
+      try {
+        final fresh = await fetchDeviceConnection(
+          token: existingToken,
+          deviceUuid: cleanUuid,
+        );
+        if (fresh != null &&
+            (fresh.password.isNotEmpty || fresh.tgwebrtc2.isNotEmpty)) {
+          return (
+            password: fresh.password,
+            tgwebrtc2: fresh.tgwebrtc2,
+            session: null,
+          );
+        }
+      } catch (_) {}
+    }
+
+    final email = (currentSession?.email.trim().isNotEmpty == true)
+        ? currentSession!.email.trim()
+        : fallbackEmail.trim();
+    final pwd = (currentSession?.accountPassword.isNotEmpty == true)
+        ? currentSession!.accountPassword
+        : fallbackPassword;
+    if (email.isEmpty || pwd.isEmpty) return null;
+
+    try {
+      final newSession = await login(email: email, password: pwd);
+      final fresh = await fetchDeviceConnection(
+        token: newSession.token,
+        deviceUuid: cleanUuid,
+      );
+      if (fresh == null) {
+        return (password: '', tgwebrtc2: '', session: newSession);
+      }
+      return (
+        password: fresh.password,
+        tgwebrtc2: fresh.tgwebrtc2,
+        session: newSession,
+      );
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<List<Icam365CloudDevice>> fetchDevices({
@@ -239,12 +298,17 @@ class Icam365CloudClient {
       if (code != 200 && okFlag != 1) {
         final msg = (parsed['msg'] ?? parsed['message'] ?? 'Gagal autentikasi')
             .toString();
-        final isAuth = code == 401 ||
+        final isAuth = res.statusCode == 401 ||
+            res.statusCode == 403 ||
+            code == 401 ||
             code == 403 ||
             code == 40001 ||
             code == 10004 ||
             msg.toLowerCase().contains('password') ||
-            msg.toLowerCase().contains('token');
+            msg.toLowerCase().contains('token') ||
+            msg.toLowerCase().contains('auth') ||
+            msg.toLowerCase().contains('expired') ||
+            msg.toLowerCase().contains('login');
         throw Icam365CloudException(
           'iCam365 ($code): $msg',
           isAuthError: isAuth,

@@ -37,11 +37,12 @@ class CameraThumbnailState {
 }
 
 class ThumbnailManager extends ChangeNotifier {
-  static const Duration _maxConnectWait = Duration(seconds: 12);
+  static const Duration _maxConnectWait = Duration(seconds: 16);
 
   final ThumbnailService _service;
   final Map<String, CameraThumbnailState> _states = {};
   final List<CameraConfig> _queue = [];
+  final Set<String> _forceLiveIds = <String>{};
 
   bool _processing = false;
   bool _paused = false;
@@ -83,6 +84,9 @@ class ThumbnailManager extends ChangeNotifier {
       );
 
       if (forceAll || !info.exists || info.isExpired()) {
+        if (forceAll) {
+          _forceLiveIds.add(cam.id);
+        }
         toRefresh.add(cam);
       }
     }
@@ -107,6 +111,7 @@ class ThumbnailManager extends ChangeNotifier {
       info: info,
       isCapturing: prev?.isCapturing ?? false,
     );
+    _forceLiveIds.add(camera.id);
     _enqueue(camera);
     notifyListeners();
     _startProcessingIfNeeded();
@@ -136,6 +141,7 @@ class ThumbnailManager extends ChangeNotifier {
 
   Future<void> deleteCameraThumbnail(String cameraId) async {
     _queue.removeWhere((c) => c.id == cameraId);
+    _forceLiveIds.remove(cameraId);
     _states.remove(cameraId);
     await _service.deleteThumbnail(cameraId);
     if (!_disposed) notifyListeners();
@@ -144,6 +150,7 @@ class ThumbnailManager extends ChangeNotifier {
   Future<void> pauseForLiveView() async {
     _paused = true;
     _queue.clear();
+    _forceLiveIds.clear();
     final ctrl = _activeCtrl;
     final camId = _activeCameraId;
     _activeCtrl = null;
@@ -206,16 +213,24 @@ class ThumbnailManager extends ChangeNotifier {
     final captureWindow = Duration(seconds: captureSeconds);
 
     final prev = stateFor(camera.id);
+    final forceLive = _forceLiveIds.remove(camera.id);
     _activeCameraId = camera.id;
     _states[camera.id] = prev.copyWith(isCapturing: true, clearError: true);
     notifyListeners();
 
-    if (camera.isIcam365 &&
+    if (!forceLive &&
+        camera.isIcam365 &&
         camera.coverImageUrl.trim().isNotEmpty &&
         !prev.info.exists) {
       final coverBytes =
           await Icam365CloudClient().downloadCoverImage(camera.coverImageUrl);
-      if (_disposed || _paused) return;
+      if (_disposed) return;
+      if (_paused) {
+        _activeCameraId = null;
+        _states[camera.id] = stateFor(camera.id).copyWith(isCapturing: false);
+        notifyListeners();
+        return;
+      }
       if (coverBytes != null &&
           await ThumbnailFrameValidator.isValidJpeg(coverBytes)) {
         final saved = await _service.saveThumbnail(
@@ -224,14 +239,16 @@ class ThumbnailManager extends ChangeNotifier {
           previousRevision: prev.info.revision,
         );
         if (_disposed) return;
-        _activeCameraId = null;
         _states[camera.id] = CameraThumbnailState(
           info: saved,
-          isCapturing: false,
+          isCapturing: !_paused,
           isAuthError: false,
         );
         notifyListeners();
-        return;
+        if (_paused) {
+          _activeCameraId = null;
+          return;
+        }
       }
     }
 
@@ -292,6 +309,13 @@ class ThumbnailManager extends ChangeNotifier {
       if (st.phase == StreamPhase.authError) {
         authFailed = true;
         errMsg = st.message;
+        finish();
+        return;
+      }
+
+      final firstJpeg = ctrl.firstRenderedJpeg;
+      if (firstJpeg != null && firstJpeg.isNotEmpty) {
+        capturedJpeg = firstJpeg;
         finish();
         return;
       }
