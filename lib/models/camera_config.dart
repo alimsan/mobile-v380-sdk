@@ -2,6 +2,8 @@ import '../config/env_config.dart';
 
 enum ConnectionMode { auto, lanOnly, cloudRelay }
 
+enum CameraProvider { v380, icam365 }
+
 class CameraConfig {
   static const int defaultThumbnailCaptureSeconds = 6;
   static const int minThumbnailCaptureSeconds = 1;
@@ -20,6 +22,10 @@ class CameraConfig {
   final String customRtspUrl;
   final int thumbnailCaptureSeconds;
   final ConnectionMode connectionMode;
+  final CameraProvider provider;
+  final String cloudDeviceId;
+  final String cloudSignalConfig;
+  final String coverImageUrl;
 
   const CameraConfig({
     required this.id,
@@ -35,7 +41,14 @@ class CameraConfig {
     this.customRtspUrl = '',
     this.thumbnailCaptureSeconds = defaultThumbnailCaptureSeconds,
     this.connectionMode = ConnectionMode.auto,
+    this.provider = CameraProvider.v380,
+    this.cloudDeviceId = '',
+    this.cloudSignalConfig = '',
+    this.coverImageUrl = '',
   });
+
+  bool get isV380 => provider == CameraProvider.v380;
+  bool get isIcam365 => provider == CameraProvider.icam365;
 
   CameraConfig copyWith({
     String? id,
@@ -51,6 +64,10 @@ class CameraConfig {
     String? customRtspUrl,
     int? thumbnailCaptureSeconds,
     ConnectionMode? connectionMode,
+    CameraProvider? provider,
+    String? cloudDeviceId,
+    String? cloudSignalConfig,
+    String? coverImageUrl,
   }) {
     return CameraConfig(
       id: id ?? this.id,
@@ -67,24 +84,33 @@ class CameraConfig {
       thumbnailCaptureSeconds:
           thumbnailCaptureSeconds ?? this.thumbnailCaptureSeconds,
       connectionMode: connectionMode ?? this.connectionMode,
+      provider: provider ?? this.provider,
+      cloudDeviceId: cloudDeviceId ?? this.cloudDeviceId,
+      cloudSignalConfig: cloudSignalConfig ?? this.cloudSignalConfig,
+      coverImageUrl: coverImageUrl ?? this.coverImageUrl,
     );
   }
 
-  Map<String, dynamic> toJson() {
+  Map<String, dynamic> toJson({bool includeSecret = true}) {
     return {
       'id': id,
       'name': name,
+      'provider': provider.name,
       'ip': ip,
       'port': port,
       'deviceId': deviceId,
       'mac': mac,
       'username': username,
-      'password': password,
+      'password': includeSecret ? password : '',
       'hdQuality': hdQuality,
       'useCustomRtsp': useCustomRtsp,
       'customRtspUrl': customRtspUrl,
       'thumbnailCaptureSeconds': thumbnailCaptureSeconds,
       'connectionMode': connectionMode.name,
+      if (cloudDeviceId.isNotEmpty) 'cloudDeviceId': cloudDeviceId,
+      if (includeSecret && cloudSignalConfig.isNotEmpty)
+        'cloudSignalConfig': cloudSignalConfig,
+      if (coverImageUrl.isNotEmpty) 'coverImageUrl': coverImageUrl,
     };
   }
 
@@ -99,11 +125,17 @@ class CameraConfig {
       (m) => m.name == rawMode,
       orElse: () => ConnectionMode.auto,
     );
+    final rawProvider = (json['provider'] as String?)?.trim().toLowerCase();
+    final provider = CameraProvider.values.firstWhere(
+      (p) => p.name.toLowerCase() == rawProvider,
+      orElse: () => CameraProvider.v380,
+    );
     return CameraConfig(
       id: json['id'] as String? ?? '',
       name: json['name'] as String? ?? 'Kamera CCTV',
       ip: json['ip'] as String? ?? '',
-      port: (json['port'] as num?)?.toInt() ?? 8800,
+      port: (json['port'] as num?)?.toInt() ??
+          (provider == CameraProvider.icam365 ? 9000 : 8800),
       deviceId: (json['deviceId'] as num?)?.toInt() ?? 0,
       mac: json['mac'] as String? ?? '',
       username: json['username'] as String? ?? 'admin',
@@ -113,6 +145,10 @@ class CameraConfig {
       customRtspUrl: json['customRtspUrl'] as String? ?? '',
       thumbnailCaptureSeconds: thumbSec,
       connectionMode: mode,
+      provider: provider,
+      cloudDeviceId: (json['cloudDeviceId'] as String? ?? '').trim(),
+      cloudSignalConfig: (json['cloudSignalConfig'] as String? ?? '').trim(),
+      coverImageUrl: (json['coverImageUrl'] as String? ?? '').trim(),
     );
   }
 

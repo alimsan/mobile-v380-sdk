@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../icam365/icam365_stream_client.dart';
 import '../models/camera_config.dart';
 import '../protocol/v380_client.dart';
 import '../protocol/v380_cloud_dispatch.dart';
@@ -28,9 +29,12 @@ class _CameraFormDialogState extends State<CameraFormDialog> {
   late final TextEditingController _passwordCtrl;
   late final TextEditingController _rtspCtrl;
   late final TextEditingController _thumbSecCtrl;
+  late final TextEditingController _cloudDeviceIdCtrl;
+  late final TextEditingController _cloudSignalCtrl;
 
   bool _hdQuality = true;
   bool _useCustomRtsp = false;
+  CameraProvider _provider = CameraProvider.v380;
   ConnectionMode _connectionMode = ConnectionMode.auto;
   bool _obscurePassword = true;
   bool _testingLogin = false;
@@ -41,9 +45,12 @@ class _CameraFormDialogState extends State<CameraFormDialog> {
   void initState() {
     super.initState();
     final c = widget.initial;
+    _provider = c?.provider ?? CameraProvider.v380;
     _nameCtrl = TextEditingController(text: c?.name ?? 'CCTV Baru');
     _ipCtrl = TextEditingController(text: c?.ip ?? '192.168.1.');
-    _portCtrl = TextEditingController(text: '${c?.port ?? 8800}');
+    _portCtrl = TextEditingController(
+      text: '${c?.port ?? (_provider == CameraProvider.icam365 ? 9000 : 8800)}',
+    );
     _deviceIdCtrl = TextEditingController(
       text: c != null && c.deviceId > 0 ? '${c.deviceId}' : '',
     );
@@ -55,6 +62,9 @@ class _CameraFormDialogState extends State<CameraFormDialog> {
       text:
           '${c?.thumbnailCaptureSeconds ?? CameraConfig.defaultThumbnailCaptureSeconds}',
     );
+    _cloudDeviceIdCtrl = TextEditingController(text: c?.cloudDeviceId ?? '');
+    _cloudSignalCtrl =
+        TextEditingController(text: c?.cloudSignalConfig ?? '');
     _hdQuality = c?.hdQuality ?? true;
     _useCustomRtsp = c?.useCustomRtsp ?? false;
     _connectionMode = c?.connectionMode ?? ConnectionMode.auto;
@@ -71,6 +81,8 @@ class _CameraFormDialogState extends State<CameraFormDialog> {
     _passwordCtrl.dispose();
     _rtspCtrl.dispose();
     _thumbSecCtrl.dispose();
+    _cloudDeviceIdCtrl.dispose();
+    _cloudSignalCtrl.dispose();
     super.dispose();
   }
 
@@ -81,6 +93,20 @@ class _CameraFormDialogState extends State<CameraFormDialog> {
       _testSuccess = null;
       _testMessage = 'Menghubungi kamera...';
     });
+
+    if (_provider == CameraProvider.icam365) {
+      final res = await Icam365StreamClient.testSignaling(
+        deviceUuid: _cloudDeviceIdCtrl.text.trim(),
+        cloudSignalConfig: _cloudSignalCtrl.text.trim(),
+      );
+      if (!mounted) return;
+      setState(() {
+        _testingLogin = false;
+        _testSuccess = res.success;
+        _testMessage = res.message;
+      });
+      return;
+    }
 
     final ip = _ipCtrl.text.trim();
     final port = int.tryParse(_portCtrl.text.trim()) ?? 8800;
@@ -163,7 +189,9 @@ class _CameraFormDialogState extends State<CameraFormDialog> {
   void _submit() {
     if (!_formKey.currentState!.validate()) return;
     final devId = int.tryParse(_deviceIdCtrl.text.trim()) ?? 0;
-    final port = int.tryParse(_portCtrl.text.trim()) ?? 8800;
+    final defaultPort = _provider == CameraProvider.icam365 ? 9000 : 8800;
+    final port = int.tryParse(_portCtrl.text.trim()) ?? defaultPort;
+    final cloudUuid = _cloudDeviceIdCtrl.text.trim();
     final thumbSec = (int.tryParse(_thumbSecCtrl.text.trim()) ??
             CameraConfig.defaultThumbnailCaptureSeconds)
         .clamp(
@@ -171,7 +199,9 @@ class _CameraFormDialogState extends State<CameraFormDialog> {
       CameraConfig.maxThumbnailCaptureSeconds,
     );
     final id = widget.initial?.id ??
-        'cam_${devId > 0 ? devId : DateTime.now().millisecondsSinceEpoch}';
+        (_provider == CameraProvider.icam365 && cloudUuid.isNotEmpty
+            ? 'icam_$cloudUuid'
+            : 'cam_${devId > 0 ? devId : DateTime.now().millisecondsSinceEpoch}');
 
     Navigator.of(context).pop(
       CameraConfig(
@@ -179,7 +209,7 @@ class _CameraFormDialogState extends State<CameraFormDialog> {
         name: _nameCtrl.text.trim(),
         ip: _ipCtrl.text.trim(),
         port: port,
-        deviceId: devId,
+        deviceId: _provider == CameraProvider.icam365 ? 0 : devId,
         mac: _macCtrl.text.trim(),
         username: _usernameCtrl.text.trim().isEmpty
             ? 'admin'
@@ -190,6 +220,10 @@ class _CameraFormDialogState extends State<CameraFormDialog> {
         customRtspUrl: _rtspCtrl.text.trim(),
         thumbnailCaptureSeconds: thumbSec,
         connectionMode: _connectionMode,
+        provider: _provider,
+        cloudDeviceId: cloudUuid,
+        cloudSignalConfig: _cloudSignalCtrl.text.trim(),
+        coverImageUrl: widget.initial?.coverImageUrl ?? '',
       ),
     );
   }
@@ -233,10 +267,13 @@ class _CameraFormDialogState extends State<CameraFormDialog> {
     final isEdit = widget.initial != null;
     return AlertDialog(
       backgroundColor: const Color(0xFF161B22),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
       title: Text(isEdit ? 'Edit Kamera' : 'Tambah Kamera'),
-      content: SizedBox(
-        width: 420,
-        child: SingleChildScrollView(
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 420),
+        child: SizedBox(
+          width: double.maxFinite,
+          child: SingleChildScrollView(
           child: Form(
             key: _formKey,
             child: Column(
@@ -274,17 +311,56 @@ class _CameraFormDialogState extends State<CameraFormDialog> {
                     },
                   ),
                 ] else ...[
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        ChoiceChip(
+                          avatar: const Icon(Icons.videocam_outlined, size: 16),
+                          label: const Text('V380'),
+                          selected: _provider == CameraProvider.v380,
+                          onSelected: (_) {
+                            setState(() {
+                              _provider = CameraProvider.v380;
+                              if (_portCtrl.text.trim() == '9000') {
+                                _portCtrl.text = '8800';
+                              }
+                            });
+                          },
+                        ),
+                        ChoiceChip(
+                          avatar: const Icon(Icons.cloud_outlined, size: 16),
+                          label: const Text('iCam365 / Rundy'),
+                          selected: _provider == CameraProvider.icam365,
+                          onSelected: (_) {
+                            setState(() {
+                              _provider = CameraProvider.icam365;
+                              if (_portCtrl.text.trim() == '8800') {
+                                _portCtrl.text = '9000';
+                              }
+                            });
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 10),
                   Row(
                     children: [
                       Expanded(
                         flex: 2,
                         child: TextFormField(
                           controller: _ipCtrl,
-                          decoration: const InputDecoration(
-                            labelText: 'IP Kamera (LAN)',
+                          decoration: InputDecoration(
+                            labelText: _provider == CameraProvider.icam365
+                                ? 'IP LAN (Opsional)'
+                                : 'IP Kamera (LAN)',
                           ),
                           validator: (v) {
-                            if (_connectionMode == ConnectionMode.lanOnly &&
+                            if (_provider == CameraProvider.v380 &&
+                                _connectionMode == ConnectionMode.lanOnly &&
                                 (v == null || v.trim().isEmpty)) {
                               return 'Wajib diisi untuk mode LAN';
                             }
@@ -303,27 +379,70 @@ class _CameraFormDialogState extends State<CameraFormDialog> {
                     ],
                   ),
                   const SizedBox(height: 10),
-                  TextFormField(
-                    controller: _deviceIdCtrl,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                      labelText: 'Device ID V380',
-                      hintText: 'Contoh: 12345678',
+                  if (_provider == CameraProvider.v380) ...[
+                    TextFormField(
+                      controller: _deviceIdCtrl,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        labelText: 'Device ID V380',
+                        hintText: 'Contoh: 12345678',
+                      ),
+                      validator: (v) {
+                        if (_useCustomRtsp ||
+                            _provider != CameraProvider.v380) {
+                          return null;
+                        }
+                        final parsed = int.tryParse((v ?? '').trim());
+                        if (parsed == null || parsed <= 0) {
+                          return 'Masukkan Device ID angka yang valid';
+                        }
+                        return null;
+                      },
                     ),
-                    validator: (v) {
-                      if (_useCustomRtsp) return null;
-                      final parsed = int.tryParse((v ?? '').trim());
-                      if (parsed == null || parsed <= 0) {
-                        return 'Masukkan Device ID angka yang valid';
-                      }
-                      return null;
-                    },
-                  ),
-                  const SizedBox(height: 10),
-                  TextFormField(
-                    controller: _usernameCtrl,
-                    decoration: const InputDecoration(labelText: 'Username'),
-                  ),
+                    const SizedBox(height: 10),
+                    TextFormField(
+                      controller: _usernameCtrl,
+                      decoration: const InputDecoration(labelText: 'Username'),
+                    ),
+                  ] else ...[
+                    TextFormField(
+                      controller: _cloudDeviceIdCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Device UUID (iCam365)',
+                        hintText: 'Contoh: ABCD1234EFGH',
+                      ),
+                      validator: (v) {
+                        if (!_useCustomRtsp &&
+                            _provider == CameraProvider.icam365 &&
+                            (v == null || v.trim().isEmpty)) {
+                          return 'Masukkan Device UUID iCam365';
+                        }
+                        return null;
+                      },
+                    ),
+                    const SizedBox(height: 10),
+                    TextFormField(
+                      controller: _cloudSignalCtrl,
+                      maxLines: 2,
+                      style: const TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 11,
+                      ),
+                      decoration: const InputDecoration(
+                        labelText: 'Signal Config (tgwebrtc2)',
+                        helperText:
+                            'Otomatis terisi saat Login Cloud iCam365',
+                      ),
+                      validator: (v) {
+                        if (!_useCustomRtsp &&
+                            _provider == CameraProvider.icam365 &&
+                            (v == null || v.trim().isEmpty)) {
+                          return 'Signal config wajib diisi atau sinkronkan via Cloud';
+                        }
+                        return null;
+                      },
+                    ),
+                  ],
                   const SizedBox(height: 10),
                   TextFormField(
                     controller: _passwordCtrl,
@@ -345,9 +464,11 @@ class _CameraFormDialogState extends State<CameraFormDialog> {
                   const SizedBox(height: 8),
                   DropdownButtonFormField<ConnectionMode>(
                     initialValue: _connectionMode,
+                    isExpanded: true,
                     decoration: const InputDecoration(
                       labelText: 'Mode Koneksi',
                       helperText: 'Auto memakai LAN di rumah & Cloud Relay di luar',
+                      helperMaxLines: 2,
                     ),
                     items: const [
                       DropdownMenuItem(
@@ -454,6 +575,7 @@ class _CameraFormDialogState extends State<CameraFormDialog> {
             ),
           ),
         ),
+      ),
       ),
       actions: [
         if (isEdit && widget.onDelete != null)

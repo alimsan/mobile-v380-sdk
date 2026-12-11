@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "defaults": {
+    "v380Port": 8800,
+    "icam365SignalingPort": 9000,
+    "thumbnailCaptureSeconds": 6,
+    "connectionMode": "auto"
+  },
+  "cameras": [
+    {
+      "id": "cam_rundy_icam365",
+      "name": "Rundy (iCam365)",
+      "provider": "icam365",
+      "ip": "192.168.1.19",
+      "port": 9000,
+      "deviceId": 0,
+      "mac": "a8:43:a4:9c:d7:c7",
+      "username": "admin",
+      "password": "",
+      "cloudDeviceId": "",
+      "cloudSignalConfig": "",
+      "hdQuality": true,
+      "thumbnailCaptureSeconds": 6,
+      "connectionMode": "auto",
+      "enabled": false
+    }
+  ]
+}

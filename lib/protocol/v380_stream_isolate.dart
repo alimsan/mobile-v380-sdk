@@ -3,12 +3,13 @@ import 'dart:isolate';
 import '../models/camera_config.dart';
 import '../models/frame_data.dart';
 import '../models/stream_status.dart';
+import 'camera_stream_isolate.dart';
 import 'local_rtsp_server.dart';
 import 'v380_client.dart';
 import 'v380_cloud_dispatch.dart';
 import 'v380_commands.dart';
 
-class V380StreamIsolate {
+class V380StreamIsolate implements CameraStreamIsolate {
   final StreamController<StreamStatus> _statusController =
       StreamController<StreamStatus>.broadcast();
   Isolate? _isolate;
@@ -16,8 +17,10 @@ class V380StreamIsolate {
   SendPort? _commandPort;
   bool _disposed = false;
 
+  @override
   Stream<StreamStatus> get statusStream => _statusController.stream;
 
+  @override
   Future<void> start(CameraConfig config) async {
     await stop();
     if (_disposed) return;
@@ -67,6 +70,7 @@ class V380StreamIsolate {
     );
   }
 
+  @override
   void sendControl(V380ControlCommand command) {
     _commandPort?.send(<String, dynamic>{
       'type': 'control',
@@ -74,6 +78,7 @@ class V380StreamIsolate {
     });
   }
 
+  @override
   void setQuality(bool hd) {
     _commandPort?.send(<String, dynamic>{
       'type': 'quality',
@@ -81,14 +86,17 @@ class V380StreamIsolate {
     });
   }
 
+  @override
   void triggerReconnect() {
     _commandPort?.send(<String, dynamic>{'type': 'reconnect'});
   }
 
+  @override
   void gateForFreshKeyframe() {
     _commandPort?.send(<String, dynamic>{'type': 'gate_keyframe'});
   }
 
+  @override
   Future<void> stop() async {
     _commandPort?.send(<String, dynamic>{'type': 'stop'});
     _commandPort = null;
@@ -99,6 +107,7 @@ class V380StreamIsolate {
     _receivePort = null;
   }
 
+  @override
   Future<void> dispose() async {
     _disposed = true;
     await stop();

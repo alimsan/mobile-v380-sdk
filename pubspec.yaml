@@ -62,6 +62,7 @@ flutter:
   # the material Icons class.
   uses-material-design: true
   assets:
+    - assets/cameras_starter.json
     - assets/smart_sockets_starter.json
     - .env
 

@@ -191,7 +191,7 @@ class CameraTileCard extends StatelessWidget {
                               borderRadius: BorderRadius.circular(8),
                             ),
                             child: Text(
-                              '${config.name}  •  ${config.ip}',
+                              '${config.name}  •  ${config.ip.isNotEmpty ? config.ip : (config.cloudDeviceId.isNotEmpty ? config.cloudDeviceId : '-')}',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
@@ -202,6 +202,32 @@ class CameraTileCard extends StatelessWidget {
                             ),
                           ),
                         ),
+                        if (config.isIcam365) ...[
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF0C4A6E)
+                                  .withValues(alpha: 0.9),
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(
+                                color: const Color(0xFF38BDF8)
+                                    .withValues(alpha: 0.7),
+                              ),
+                            ),
+                            child: const Text(
+                              'iCam365',
+                              style: TextStyle(
+                                color: Color(0xFFE0F2FE),
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ],
                         const SizedBox(width: 6),
                         _ThumbnailBadge(
                           hasThumb: hasThumb,
@@ -324,7 +350,9 @@ class CameraTileCard extends StatelessWidget {
                       child: Text(
                         config.useCustomRtsp
                             ? 'RTSP Custom'
-                            : 'ID ${config.deviceId}',
+                            : (config.isIcam365
+                                ? 'UUID ${config.cloudDeviceId.isEmpty ? '-' : config.cloudDeviceId}'
+                                : 'ID ${config.deviceId}'),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
@@ -333,7 +361,9 @@ class CameraTileCard extends StatelessWidget {
                         ),
                       ),
                     ),
-                    if (!config.useCustomRtsp && onOpenPlayback != null)
+                    if (!config.useCustomRtsp &&
+                        !config.isIcam365 &&
+                        onOpenPlayback != null)
                       IconButton(
                         tooltip: 'Rekaman SD Card',
                         icon: const Icon(

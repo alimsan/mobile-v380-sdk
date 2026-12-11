@@ -2,8 +2,10 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+import '../icam365/icam365_stream_isolate.dart';
 import '../models/camera_config.dart';
 import '../models/stream_status.dart';
+import '../protocol/camera_stream_isolate.dart';
 import '../protocol/v380_commands.dart';
 import '../protocol/v380_stream_isolate.dart';
 import '../services/snapshot_service.dart';
@@ -14,7 +16,7 @@ class CameraStreamController extends ChangeNotifier {
   final Player player;
   late final VideoController videoController;
 
-  V380StreamIsolate? _isolate;
+  CameraStreamIsolate? _isolate;
   StreamSubscription<StreamStatus>? _statusSub;
   StreamSubscription<String>? _errorSub;
   StreamSubscription<bool>? _playingSub;
@@ -306,7 +308,9 @@ class CameraStreamController extends ChangeNotifier {
     );
     notifyListeners();
 
-    final isolate = V380StreamIsolate();
+    final CameraStreamIsolate isolate = _config.isIcam365
+        ? Icam365StreamIsolate()
+        : V380StreamIsolate();
     _isolate = isolate;
     _statusSub = isolate.statusStream.listen((nextStatus) {
       if (_disposed) return;
@@ -363,7 +367,10 @@ class CameraStreamController extends ChangeNotifier {
         _config.hdQuality != updated.hdQuality ||
         _config.useCustomRtsp != updated.useCustomRtsp ||
         _config.customRtspUrl != updated.customRtspUrl ||
-        _config.connectionMode != updated.connectionMode;
+        _config.connectionMode != updated.connectionMode ||
+        _config.provider != updated.provider ||
+        _config.cloudDeviceId != updated.cloudDeviceId ||
+        _config.cloudSignalConfig != updated.cloudSignalConfig;
     _config = updated;
     notifyListeners();
     if (needsRestart) {

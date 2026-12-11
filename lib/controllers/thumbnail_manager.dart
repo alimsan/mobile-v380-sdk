@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
+import '../icam365/icam365_cloud_client.dart';
 import '../models/camera_config.dart';
 import '../models/stream_status.dart';
 import '../services/thumbnail_frame_validator.dart';
@@ -208,6 +209,31 @@ class ThumbnailManager extends ChangeNotifier {
     _activeCameraId = camera.id;
     _states[camera.id] = prev.copyWith(isCapturing: true, clearError: true);
     notifyListeners();
+
+    if (camera.isIcam365 &&
+        camera.coverImageUrl.trim().isNotEmpty &&
+        !prev.info.exists) {
+      final coverBytes =
+          await Icam365CloudClient().downloadCoverImage(camera.coverImageUrl);
+      if (_disposed || _paused) return;
+      if (coverBytes != null &&
+          await ThumbnailFrameValidator.isValidJpeg(coverBytes)) {
+        final saved = await _service.saveThumbnail(
+          camera.id,
+          coverBytes,
+          previousRevision: prev.info.revision,
+        );
+        if (_disposed) return;
+        _activeCameraId = null;
+        _states[camera.id] = CameraThumbnailState(
+          info: saved,
+          isCapturing: false,
+          isAuthError: false,
+        );
+        notifyListeners();
+        return;
+      }
+    }
 
     final captureConfig = camera.useCustomRtsp
         ? camera
